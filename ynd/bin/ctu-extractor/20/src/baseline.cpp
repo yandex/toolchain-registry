@@ -121,9 +121,11 @@ bool hasDefinedMathReturn(const clang::FunctionDecl *function, clang::ASTContext
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/raw_ostream.h"
 
 void emitPositiveWitness(clang::ASTContext &ctx, llvm::StringRef rule, llvm::StringRef kind,
-                         clang::SourceLocation loc, clang::SourceLocation evidence) {
+                         clang::SourceLocation loc, clang::SourceLocation evidence,
+                         llvm::StringRef detail) {
   auto &sm = ctx.getSourceManager();
   if (loc.isInvalid() || evidence.isInvalid() || sm.isInSystemHeader(loc)) return;
   facts_pb::Fact fact;
@@ -133,7 +135,7 @@ void emitPositiveWitness(clang::ASTContext &ctx, llvm::StringRef rule, llvm::Str
   w->set_violation_witness_version(1);
   w->set_violation_witness_kind(kind.str());
   // Keep potential-mode readers descriptive, without granting them proof.
-  w->set_reason(kind.str());
+  w->set_reason(detail.empty() ? kind.str() : (kind + ": " + detail).str());
   setLoc(w->mutable_loc(), loc, sm);
   setLoc(w->add_violation_witness_sites(), evidence, sm);
   g_facts.push_back(std::move(fact));
@@ -165,6 +167,32 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
     if (loc.isInvalid() || evidence.isInvalid() || (!allowMacro && (loc.isMacroID() ||
         evidence.isMacroID())) || sm.isInSystemHeader(loc)) return;
     emitPositiveWitness(Context, rule, kind, loc, evidence);
+  }
+
+  void emitInvariant(llvm::StringRef kind, clang::SourceLocation keyword,
+                     const clang::Expr *condition) {
+    auto &sm = Context.getSourceManager();
+    const auto evidence = condition->getExprLoc();
+    if (!keyword.isMacroID() && !evidence.isMacroID()) {
+      emit("0.0.2", kind, keyword, evidence);
+      return;
+    }
+    const auto spelling = sm.getSpellingLoc(keyword.isMacroID() ? keyword : evidence);
+    std::string expression;
+    llvm::raw_string_ostream expressionStream(expression);
+    condition->printPretty(expressionStream, nullptr, Context.getPrintingPolicy());
+    std::string detail = "expanded condition: " + expression.substr(0, 240);
+    if (expression.size() > 240) detail += "...";
+    clang::Expr::EvalResult result;
+    if (condition->EvaluateAsInt(result, Context)) {
+      llvm::SmallString<24> value;
+      result.Val.getInt().toString(value, 10);
+      detail += " => " + value.str().str();
+    }
+    const bool hasSourceSpelling = spelling.isValid() && !sm.isWrittenInBuiltinFile(spelling) &&
+                                   !sm.isWrittenInCommandLineFile(spelling);
+    emitPositiveWitness(Context, "0.0.2", kind, sm.getExpansionLoc(keyword),
+                        hasSourceSpelling ? spelling : sm.getExpansionLoc(evidence), detail);
   }
 
   const clang::VarDecl *array(const clang::Expr *e) const {
@@ -490,9 +518,19 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
             (!owner->isConstexpr() || RuntimeCalled.count(owner->getCanonicalDecl())))
           emit("8.2.10", "direct-self-call", call->getExprLoc(), owner->getLocation());
         if (member && !member->hasQualifier() && method && method->isVirtual() &&
-            clang::isa<clang::CXXThisExpr>(plain(memberCall->getImplicitObjectArgument())) &&
-            (clang::isa<clang::CXXConstructorDecl>(owner) || clang::isa<clang::CXXDestructorDecl>(owner)))
-          emit("15.1.1", "ctor-this-virtual-call", call->getExprLoc(), owner->getLocation());
+            clang::isa<clang::CXXThisExpr>(plain(memberCall->getImplicitObjectArgument()))) {
+          const auto *ownerMethod = clang::dyn_cast<clang::CXXMethodDecl>(owner);
+          if (ownerMethod && (clang::isa<clang::CXXConstructorDecl>(ownerMethod) ||
+                             clang::isa<clang::CXXDestructorDecl>(ownerMethod)) &&
+              (method->isPureVirtual() || (!method->hasAttr<clang::FinalAttr>() &&
+               !ownerMethod->getParent()->hasAttr<clang::FinalAttr>()))) {
+            const auto location = member->getMemberLoc();
+            if (!location.isMacroID() && !owner->getLocation().isMacroID())
+              emitPositiveWitness(Context, "15.1.1", "ctor-this-virtual-call", location,
+                                  Context.getSourceManager().getExpansionLoc(method->getLocation()),
+                                  "callee: " + method->getQualifiedNameAsString());
+          }
+        }
       }
       for (auto successor : block->succs())
         if (const auto *next = successor.getReachableBlock()) pending.push_back(next);
@@ -544,20 +582,18 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
     if (!Collecting && !statement->isConstexpr() && !statement->getInit() &&
         !statement->getConditionVariable() && invariantConstant(statement->getCond()) &&
         statement->getCond()->isCXX11ConstantExpr(Context))
-      emit("0.0.2", "invariant-pure-forwarding-condition", statement->getIfLoc(),
-           statement->getCond()->getExprLoc(), true);
+      emitInvariant("invariant-pure-forwarding-condition", statement->getIfLoc(), statement->getCond());
     else if (!Collecting && !statement->isConstexpr() && !statement->getInit() &&
              !statement->getConditionVariable()) {
       const auto *comparison = clang::dyn_cast<clang::BinaryOperator>(plain(statement->getCond()));
       if (comparison && baseline_pointer::Proof(Context).invariantComparison(comparison))
-        emit("0.0.2", "invariant-stable-range-condition", statement->getIfLoc(),
-             comparison->getExprLoc(), true);
+        emitInvariant("invariant-stable-range-condition", statement->getIfLoc(), comparison);
     }
     return true;
   }
   bool VisitSwitchStmt(clang::SwitchStmt *statement) {
     if (!Collecting && !statement->getInit() && !statement->getConditionVariable() && constant(statement->getCond()))
-      emit("0.0.2", "constant-switch-control", statement->getSwitchLoc(), statement->getCond()->getExprLoc(), true);
+      emitInvariant("constant-switch-control", statement->getSwitchLoc(), statement->getCond());
     return true;
   }
   bool VisitAsmStmt(clang::AsmStmt *) { OpaqueTU = true; return true; }
