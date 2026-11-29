@@ -37,6 +37,10 @@ namespace clang {
 
                 NumCat classify(QualType T) {
                     T = T.getCanonicalType().getUnqualifiedType();
+                    if (const auto* ET = T->getAs<EnumType>()) {
+                        // An inferred underlying integer type does not make the enum numeric.
+                        if (!ET->getDecl()->isFixed()) return NumCat::NonNumeric;
+                    }
                     if (T->isBooleanType()) return NumCat::NonNumeric;
                     if (isCharacter(T)) return NumCat::NonNumeric;
                     if (T->isFloatingType()) return NumCat::Floating;
