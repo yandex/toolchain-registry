@@ -1,0 +1,109 @@
+diff --git a/src/afl-fuzz-valprof.c b/src/afl-fuzz-valprof.c
+--- a/src/afl-fuzz-valprof.c
++++ b/src/afl-fuzz-valprof.c
+@@ -27,6 +27,7 @@
+ #include "afl-fuzz.h"
+ #include "value-profile.h"
+ #include <assert.h>
++#include <limits.h>
+ 
+ static inline const char *vp_entry_basename(const struct queue_entry *q) {
+ 
+diff --git a/utils/aflpp_driver/aflpp_driver.c b/utils/aflpp_driver/aflpp_driver.c
+--- a/utils/aflpp_driver/aflpp_driver.c
++++ b/utils/aflpp_driver/aflpp_driver.c
+@@ -436,6 +436,8 @@
+ 
+   assert(N > 0);
+ 
++  __asm__ volatile("" :: "r"(AFL_PERSISTENT), "r"(AFL_DEFER_FORKSVR));
++
+   __afl_manual_init();
+ 
+   size_t prev_length = 0;
+diff --git a/instrumentation/afl-compiler-rt.o.c b/instrumentation/afl-compiler-rt.o.c
+--- a/instrumentation/afl-compiler-rt.o.c
++++ b/instrumentation/afl-compiler-rt.o.c
+@@ -878,19 +878,12 @@
+ 
+ }
+ 
+-/* ASAN coexistence probe.  If ASAN is loaded, ALLOCSIZE conflicts with
+-   its allocator/shadow (ASAN-malloc'd pointers registered in our own
+-   64-byte-granule shadow, two oracles disagreeing on what's OOB).
+-   dlsym lookup is portable across linkers; weak undef references behave
+-   differently across macOS/ELF and interact badly with the AFL++
+-   self-test link step. */
+-#include <dlfcn.h>
+-
+-static int __afl_bug_asan_present(void) {
+-
+-  return dlsym(RTLD_DEFAULT, "__asan_address_is_poisoned") != NULL;
+-
+-}
++#ifdef __APPLE__
++__attribute__((weak_import)) void *__asan_region_is_poisoned(void  *beg,
++                                                             size_t size);
++#else
++__attribute__((weak)) void *__asan_region_is_poisoned(void *beg, size_t size);
++#endif
+ 
+ static void __afl_bug_configure_runtime(void) {
+ 
+@@ -906,14 +899,18 @@
+      granular OOB and reserves the low address space for its shadow.
+      Running both produces conflicting verdicts and may collide on
+      shadow mmap.  One-shot stderr note (signal-safe). */
+-  if (__afl_bug_asan_present() &&
+-      (mode & (AFL_BUG_MODE_ALLOCSIZE | AFL_BUG_MODE_DERIVE))) {
++  if ((mode & (AFL_BUG_MODE_ALLOCSIZE | AFL_BUG_MODE_DERIVE)) &&
++      __asan_region_is_poisoned) {
+ 
+     static const char msg[] =
+         "[afl-bug] ASAN detected; ALLOCSIZE/DERIVE modes disabled to "
+         "avoid double-instrumentation. Use AFL_USE_ASAN without "
+         "AFL_LLVM_BUG_ALLOCSIZE, or run a non-ASAN binary for ALLOCSIZE.\n";
++#ifdef __linux__
++    (void)!syscall(SYS_write, 2, msg, sizeof msg - 1);
++#else
+     (void)!write(2, msg, sizeof msg - 1);
++#endif
+     mode &= ~(AFL_BUG_MODE_ALLOCSIZE | AFL_BUG_MODE_DERIVE);
+ 
+   }
+@@ -930,7 +927,8 @@
+     if (!__afl_bug_map) {
+ 
+       __afl_bug_map = __afl_bug_map_local;
+-      memset_noasan(__afl_bug_map, 0, MAP_SIZE_BUG_BYTES);
++      for (u32 i = 0; i < MAP_SIZE_BUG_ENTRIES; ++i)
++        ((volatile u32 *)__afl_bug_map)[i] = 0;
+ 
+     }
+ 
+@@ -4515,13 +4513,6 @@
+   }
+ 
+ }
+-
+-#ifdef __APPLE__
+-__attribute__((weak_import)) void *__asan_region_is_poisoned(void  *beg,
+-                                                             size_t size);
+-#else
+-__attribute__((weak)) void *__asan_region_is_poisoned(void *beg, size_t size);
+-#endif
+ 
+ #if defined(__APPLE__) && defined(__MACH__)
+ /* Empty the probe pipe (see __afl_open_dummy_fd). Both ends are non-blocking,
+@@ -6483,10 +6474,8 @@
+   if (g_end > MAP_SIZE_ALLOCSHADOW_GRANULES)
+     g_end = MAP_SIZE_ALLOCSHADOW_GRANULES;
+   if (g_end <= g_start) return;
+-  /* memset only works for u8; we need a per-granule u16 store loop. The
+-     compiler vectorizes this on x86_64 / arm64. */
+   for (uint64_t g = g_start; g < g_end; ++g)
+-    table[g] = idx;
++    ((volatile u16 *)table)[g] = idx;
+ 
+ }
+ 
