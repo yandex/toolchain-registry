@@ -69,6 +69,7 @@ public:
     bool allows(const SourceManager &SM, FileID File, llvm::StringRef Buffer,
                 unsigned Offset,
                 llvm::SmallVectorImpl<tooling::Diagnostic> &Errors) {
+        if (RegistryFile.empty()) return true;
         if (Manager != &SM) {
             Manager = &SM;
             Files.clear();
@@ -158,7 +159,6 @@ private:
     void load() {
         if (Loaded) return;
         Loaded = true;
-        if (RegistryFile.empty()) return; // No registry means no approvals.
         const auto Input = llvm::MemoryBuffer::getFile(RegistryFile);
         if (!Input) {
             invalid(Input.getError().message());
