@@ -1,8 +1,12 @@
 {% extends '//clang-tidy/20/unwrap/ix.sh' %}
 
 {% block eats_check_srcs %}
+aggregate_utils.cpp
+aggregate_utils.h
 base_class_special_members_check.cpp
 base_class_special_members_check.h
+brace_init_check.cpp
+brace_init_check.h
 bridge_header.h
 catch_const_reference_check.cpp
 catch_const_reference_check.h
@@ -16,10 +20,14 @@ default_lambda_capture_check.cpp
 default_lambda_capture_check.h
 declaration_utils.cpp
 declaration_utils.h
+designated_init_check.cpp
+designated_init_check.h
 empty_catch_all_check.cpp
 empty_catch_all_check.h
 file_path_check.cpp
 file_path_check.h
+function_metrics_check.cpp
+function_metrics_check.h
 header_constant_inline_check.cpp
 header_constant_inline_check.h
 include_style_check.cpp
@@ -42,12 +50,16 @@ parameter_count_check.cpp
 parameter_count_check.h
 pragma_once_check.cpp
 pragma_once_check.h
+result_usage.cpp
+result_usage.h
 size_type_check.cpp
 size_type_check.h
 string_view_field_check.cpp
 string_view_field_check.h
 strong_types_check.cpp
 strong_types_check.h
+suppression_scope_check.cpp
+suppression_scope_check.h
 tidy_module_eats.cpp
 virtual_class_destructor_check.cpp
 virtual_class_destructor_check.h
@@ -55,6 +67,8 @@ todo_format_check.cpp
 todo_format_check.h
 unscoped_enum_check.cpp
 unscoped_enum_check.h
+userver_checks.cpp
+userver_checks.h
 using_namespace_outside_function_check.cpp
 using_namespace_outside_function_check.h
 variant_visit_check.cpp

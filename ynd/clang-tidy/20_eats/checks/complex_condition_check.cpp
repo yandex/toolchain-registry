@@ -27,6 +27,9 @@ namespace clang::tidy::eats {
     void ComplexConditionCheck::registerMatchers(MatchFinder* finder_ptr) {
         finder_ptr->addMatcher(ifStmt(hasCondition(expr().bind("condition"))), this);
         finder_ptr->addMatcher(whileStmt(hasCondition(expr().bind("condition"))), this);
+        finder_ptr->addMatcher(forStmt(hasCondition(expr().bind("condition"))), this);
+        finder_ptr->addMatcher(doStmt(hasCondition(expr().bind("condition"))), this);
+        finder_ptr->addMatcher(conditionalOperator(hasCondition(expr().bind("condition"))), this);
     }
 
     void ComplexConditionCheck::check(const MatchFinder::MatchResult& result) {
