@@ -2,6 +2,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
@@ -94,69 +95,57 @@ namespace clang {
 
                 // ---------- overload-independence -----------
 
-                // The set of overloads visible at FD's lookup name in its
-                // surrounding DeclContext, plus FD itself.
-                void collectOverloads(const FunctionDecl* FD,
-                                      llvm::SmallVectorImpl<const FunctionDecl*>& Out) {
-                    if (!FD) return;
-                    Out.push_back(FD);
-                    DeclarationName N = FD->getDeclName();
-                    const DeclContext* DC = FD->getDeclContext();
-                    if (!DC) return;
-                    // For class members, look up in the class so we see all
-                    // overloads of this name in the same class.
-                    for (auto* D : DC->lookup(N)) {
-                        const auto* Other =
-                            dyn_cast<FunctionDecl>(D->getCanonicalDecl());
-                        if (Other && Other != FD->getCanonicalDecl()) {
-                            Out.push_back(Other);
-                        }
-                    }
+                // Default arguments and the implicit object of operator() are
+                // represented as arguments in Clang's AST.
+                unsigned writtenArgumentCount(const CallExpr* Call,
+                                              const CXXMethodDecl* Method) {
+                    unsigned Count = Call->getNumArgs();
+                    while (Count && isa<CXXDefaultArgExpr>(Call->getArg(Count - 1)))
+                        --Count;
+                    if (isa<CXXOperatorCallExpr>(Call) &&
+                        Method->isImplicitObjectMemberFunction())
+                        --Count;
+                    return Count;
                 }
 
-                // True if for FD's overload set, every overload with arity
-                // >= ParamIdx+1 has the same parameter type at position
-                // ParamIdx as FD does.
-                bool sameParamAcrossOverloads(const FunctionDecl* FD,
-                                              unsigned ParamIdx) {
-                    if (!FD || ParamIdx >= FD->getNumParams()) return true;
-                    QualType T = FD->getParamDecl(ParamIdx)
-                                     ->getType()
-                                     .getCanonicalType()
-                                     .getUnqualifiedType();
-                    llvm::SmallVector<const FunctionDecl*, 8> Overloads;
-                    collectOverloads(FD, Overloads);
-                    for (const FunctionDecl* O : Overloads) {
-                        if (O->getNumParams() <= ParamIdx) continue;
-                        QualType OT = O->getParamDecl(ParamIdx)
-                                          ->getType()
-                                          .getCanonicalType()
-                                          .getUnqualifiedType();
-                        if (OT != T) return false;
+                bool argIsOverloadIndependent(const CallExpr* Call,
+                                              unsigned ArgIdx) {
+                    const auto* Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+                    if (!Method) return false;
+
+                    const Expr* Callee = Call->getCallee()->IgnoreParenImpCasts();
+                    const NamedDecl* Found = Method;
+                    if (const auto* Member = dyn_cast<MemberExpr>(Callee)) {
+                        if (Member->isImplicitAccess() && !Member->hasQualifier() &&
+                            Method->getOverloadedOperator() != OO_Call)
+                            return false;
+                        Found = Member->getFoundDecl().getDecl();
+                    } else if (const auto* Ref = dyn_cast<DeclRefExpr>(Callee)) {
+                        if (!Ref->hasQualifier() && Method->getOverloadedOperator() != OO_Call)
+                            return false;
+                        Found = Ref->getFoundDecl();
+                    } else {
+                        return false;
+                    }
+
+                    const unsigned Arity = writtenArgumentCount(Call, Method);
+                    const QualType Selected = Method->getParamDecl(ArgIdx)->getType();
+                    for (const NamedDecl* D : Found->getDeclContext()->lookup(Method->getDeclName())) {
+                        D = D->getUnderlyingDecl();
+                        const auto* Template = dyn_cast<FunctionTemplateDecl>(D);
+                        const auto* F = Template ? Template->getTemplatedDecl() : dyn_cast<FunctionDecl>(D);
+                        if (!F || F->isDeleted() || Arity < F->getMinRequiredArguments())
+                            continue;
+                        const bool HasPack = llvm::any_of(F->parameters(), [](const ParmVarDecl* P) {
+                            return P->isParameterPack();
+                        });
+                        if (!F->isVariadic() && !HasPack && Arity > F->getNumParams())
+                            continue;
+                        if (ArgIdx >= F->getNumParams() ||
+                            !sameType(Selected, F->getParamDecl(ArgIdx)->getType()))
+                            return false;
                     }
                     return true;
-                }
-
-                bool isNonExtensibleCall(const CallExpr* CE) {
-                    if (!CE) return false;
-                    if (isa<CXXMemberCallExpr>(CE)) return true;
-                    if (const auto* OC = dyn_cast<CXXOperatorCallExpr>(CE)) {
-                        return OC->getOperator() == OO_Call;
-                    }
-                    return false;
-                }
-
-                bool isCallThroughFunctionPointer(const CallExpr* CE) {
-                    return CE && CE->getDirectCallee() == nullptr;
-                }
-
-                bool argIsOverloadIndependent(const CallExpr* CE,
-                                              unsigned ArgIdx) {
-                    if (isCallThroughFunctionPointer(CE)) return true;
-                    if (!isNonExtensibleCall(CE)) return false;
-                    const FunctionDecl* FD = CE->getDirectCallee();
-                    if (!FD) return false;
-                    return sameParamAcrossOverloads(FD, ArgIdx);
                 }
 
                 // ---------- constructor widening exception -----------

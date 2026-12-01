@@ -159,7 +159,9 @@ public:
         }
 
         const SourceLocation ExpLoc = MacroNameTok.getLocation();
-        if (ExpLoc.isInvalid() || SM_.isInSystemHeader(ExpLoc)) {
+        // Check where the macro name was written as well as where it expands.
+        if (ExpLoc.isInvalid() || SM_.isInSystemHeader(ExpLoc) ||
+            SM_.isInSystemHeader(SM_.getSpellingLoc(ExpLoc))) {
             return;
         }
 
