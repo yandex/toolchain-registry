@@ -11,6 +11,12 @@ namespace clang {
 namespace tidy {
 namespace sdc {
 
+static bool hasBracedBody(const Stmt* Body) {
+    while (const auto* Attributed = dyn_cast<AttributedStmt>(Body))
+        Body = Attributed->getSubStmt();
+    return isa<CompoundStmt>(Body);
+}
+
 SdcBracesAroundStatementsCheck::SdcBracesAroundStatementsCheck(
     StringRef Name, ClangTidyContext* Context)
     : SdcPolicyCheck(Name, Context) {}
@@ -52,42 +58,42 @@ void SdcBracesAroundStatementsCheck::check(
 
     if (const auto* S = Result.Nodes.getNodeAs<IfStmt>("if")) {
         if (!isInAnalyzedCode(*S, S->getIfLoc(), *Result.Context)) return;
-        if (!isa<CompoundStmt>(S->getThen()))
+        if (!hasBracedBody(S->getThen()))
             Diagnose(*S, S->getIfLoc(), "if", S->getThen());
         // Preserve the conventional else-if chain.  The nested IfStmt is
         // checked separately and its own body must still be compound.
         if (const Stmt* Else = S->getElse())
-            if (!isa<CompoundStmt>(Else) && !isa<IfStmt>(Else))
+            if (!hasBracedBody(Else) && !isa<IfStmt>(Else))
                 Diagnose(*S, S->getElseLoc(), "else", Else);
         return;
     }
     if (const auto* S = Result.Nodes.getNodeAs<ForStmt>("for")) {
         if (!isInAnalyzedCode(*S, S->getForLoc(), *Result.Context)) return;
-        if (!isa<CompoundStmt>(S->getBody()))
+        if (!hasBracedBody(S->getBody()))
             Diagnose(*S, S->getForLoc(), "for", S->getBody());
         return;
     }
     if (const auto* S = Result.Nodes.getNodeAs<CXXForRangeStmt>("range_for")) {
         if (!isInAnalyzedCode(*S, S->getForLoc(), *Result.Context)) return;
-        if (!isa<CompoundStmt>(S->getBody()))
+        if (!hasBracedBody(S->getBody()))
             Diagnose(*S, S->getForLoc(), "for", S->getBody());
         return;
     }
     if (const auto* S = Result.Nodes.getNodeAs<WhileStmt>("while")) {
         if (!isInAnalyzedCode(*S, S->getWhileLoc(), *Result.Context)) return;
-        if (!isa<CompoundStmt>(S->getBody()))
+        if (!hasBracedBody(S->getBody()))
             Diagnose(*S, S->getWhileLoc(), "while", S->getBody());
         return;
     }
     if (const auto* S = Result.Nodes.getNodeAs<DoStmt>("do")) {
         if (!isInAnalyzedCode(*S, S->getDoLoc(), *Result.Context)) return;
-        if (!isa<CompoundStmt>(S->getBody()))
+        if (!hasBracedBody(S->getBody()))
             Diagnose(*S, S->getDoLoc(), "do", S->getBody());
         return;
     }
     if (const auto* S = Result.Nodes.getNodeAs<SwitchStmt>("switch")) {
         if (!isInAnalyzedCode(*S, S->getSwitchLoc(), *Result.Context)) return;
-        if (!isa<CompoundStmt>(S->getBody()))
+        if (!hasBracedBody(S->getBody()))
             Diagnose(*S, S->getSwitchLoc(), "switch", S->getBody());
     }
 }
