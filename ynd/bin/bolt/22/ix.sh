@@ -8,8 +8,10 @@
 {{super()}}
 LLVM_TARGETS_TO_BUILD="X86;AArch64"
 LLVM_ENABLE_PROJECTS="bolt"
+BOLT_ENABLE_RUNTIME=ON
 {% endblock %}
 
 {% block llvm_targets %}
 bolt
+bolt_rt
 {% endblock %}
