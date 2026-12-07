@@ -24,7 +24,7 @@ namespace clang {
                 // We'll filter for local variables and const/constexpr in the check() method
                 Finder->addMatcher(
                     varDecl(
-                        hasStaticStorageDuration(),
+                        anyOf(hasStaticStorageDuration(), hasThreadStorageDuration()),
                         unless(isExpansionInSystemHeader()))
                         .bind("static_var"),
                     this);
@@ -63,7 +63,8 @@ namespace clang {
                          *VarDecl, VarDecl->getBeginLoc(), *Result.Context)) {
                     (void)Instance;
                     diag(VarDecl->getBeginLoc(),
-                         "local variables shall not have static storage duration");
+                         "local variables shall not have %select{static|thread}0 storage duration")
+                        << (VarDecl->getTLSKind() != clang::VarDecl::TLS_None);
                 }
             }
 

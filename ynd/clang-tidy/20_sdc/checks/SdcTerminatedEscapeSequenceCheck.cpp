@@ -84,10 +84,10 @@ std::optional<UnterminatedEscape> findUnterminatedEscape(StringRef Body) {
             continue;
         }
 
-        // Termination is lexical and explicit: the sequence must be followed
-        // by the end of its literal token or another escape introducer. An
-        // adjacent string-literal token therefore provides a valid terminator.
-        if (End < Body.size() && Body[End] != '\\') {
+        // Whitespace and punctuation from the C++17 basic source character
+        // set may terminate the escape, except for dot and single quote.
+        constexpr llvm::StringLiteral Terminators = " \t\n\v\f_{}[]#()<>%:;?*+-/^&|~!=,\\\"";
+        if (End < Body.size() && !Terminators.contains(Body[End])) {
             return UnterminatedEscape{EscapeOffset, Kind};
         }
         Index = End;
@@ -145,8 +145,7 @@ void SdcTerminatedEscapeSequenceCheck::checkLiteralToken(
          AnalysisInstances.claim(Node, TokenLocation, Context)) {
 
         if (!diagnoseAnalysisInstance(*this, Instance, Context, DiagnosticLocation,
-             "%0 is not terminated; end the literal token or start another "
-             "escape immediately after it", Violation->Kind)) continue;
+             "%0 is not terminated; use a permitted terminator or end the literal token", Violation->Kind)) continue;
         if (TokenLocation.isMacroID() &&
             WrittenLocation != DiagnosticLocation) {
             diag(WrittenLocation, "escape sequence is written here",

@@ -5,8 +5,18 @@ namespace clang {
         namespace sdc {
 
             static const StringRef ProhibitedMemFunctions[] = {
-                "::memcpy", "::memmove", "::memcmp",
-                "::std::memcpy", "::std::memmove", "::std::memcmp"
+                "::memcpy", "::std::memcpy",
+                "::memmove", "::std::memmove",
+                "::memcmp", "::std::memcmp",
+                "::memchr", "::std::memchr",
+                "::wmemcpy", "::std::wmemcpy",
+                "::wmemmove", "::std::wmemmove",
+                "::wmemcmp", "::std::wmemcmp",
+                "::wmemchr", "::std::wmemchr",
+                "::memcpy_s", "::std::memcpy_s",
+                "::memmove_s", "::std::memmove_s",
+                "::wmemcpy_s", "::std::wmemcpy_s",
+                "::wmemmove_s", "::std::wmemmove_s",
             };
 
             SdcNoMemFunctionsCheck::SdcNoMemFunctionsCheck(

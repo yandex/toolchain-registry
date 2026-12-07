@@ -162,6 +162,10 @@ namespace clang {
                     if (!E) return nullptr;
                     E = E->IgnoreParenImpCasts();
                     if (const auto* DRE = dyn_cast<DeclRefExpr>(E)) {
+                        if (const auto* B = dyn_cast<BindingDecl>(DRE->getDecl())) {
+                            if (B->getType()->isReferenceType()) return nullptr;
+                            return storageBase(B->getBinding(), Before, Ctx, Visiting);
+                        }
                         const auto* VD = dyn_cast<VarDecl>(DRE->getDecl());
                         if (!VD) return nullptr;
                         if (VD->getType()->isReferenceType()) {
@@ -225,8 +229,8 @@ namespace clang {
                             return resolveVar(VD, Before, Ctx, Visiting);
                         }
                     }
-                    if (isa<MemberExpr>(E->IgnoreParenImpCasts()) ||
-                        isa<ArraySubscriptExpr>(E->IgnoreParenImpCasts())) {
+                    if (E->getType()->isArrayType() &&
+                        (isa<MemberExpr>(E) || isa<ArraySubscriptExpr>(E))) {
                         return storageBase(E, Before, Ctx, Visiting);
                     }
 
@@ -385,6 +389,9 @@ namespace clang {
 
             void SdcNoStackAddressAssignCheck::registerMatchers(
                 MatchFinder* Finder) {
+                Finder->addMatcher(varDecl(isStaticLocal(), hasType(pointerType()),
+                        hasInitializer(expr()), unless(isExpansionInSystemHeader()))
+                        .bind("staticInit"), this);
                 // Built-in `=` between pointer operands. We do the structural
                 // inspection in check() so we can share helpers with future
                 // overloaded-operator support.
@@ -401,6 +408,20 @@ namespace clang {
             void SdcNoStackAddressAssignCheck::check(
                 const MatchFinder::MatchResult& Result) {
                 const auto* BO = Result.Nodes.getNodeAs<BinaryOperator>("assign");
+                if (const auto* V = Result.Nodes.getNodeAs<VarDecl>("staticInit")) {
+                    ASTContext& Ctx = *Result.Context;
+                    if (!isInAnalyzedCode(*V, V->getLocation(), Ctx) ||
+                        !shouldReportPolicyDiagnostic(V->getLocation(), *Result.SourceManager)) return;
+                    llvm::SmallPtrSet<const VarDecl*, 16> Visiting;
+                    const auto* Object = findAddressedVar(V->getInit(), V->getLocation(), Ctx, Visiting);
+                    if (classify(Object) == LifetimeTier::Automatic) {
+                        for (const Decl* Instance : AnalysisInstances.claim(*V, V->getLocation(), Ctx))
+                            diagnoseAnalysisInstance(*this, Instance, Ctx, V->getLocation(),
+                                "local static pointer %0 is initialized with the address of automatic variable %1",
+                                V, Object);
+                    }
+                    return;
+                }
                 if (!BO) return;
 
                 ASTContext& Ctx = *Result.Context;

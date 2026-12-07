@@ -300,6 +300,8 @@ SdcNoVirtualInheritanceCheck.cpp
 SdcNoVirtualInheritanceCheck.h
 SdcNumericAssignmentCheck.cpp
 SdcNumericAssignmentCheck.h
+SdcPairedGlobalDeleteCheck.cpp
+SdcPairedGlobalDeleteCheck.h
 SdcOverrideDefaultArgCheck.cpp
 SdcOverrideDefaultArgCheck.h
 SdcPointerIndirectionCheck.cpp

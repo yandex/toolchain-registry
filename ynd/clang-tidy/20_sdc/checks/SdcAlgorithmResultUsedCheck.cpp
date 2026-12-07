@@ -33,6 +33,30 @@ static bool isResultDiscarded(const Expr* E, ASTContext& Ctx) {
         // Direct expression statement — result is dropped.
         if (P.get<CompoundStmt>()) return true;
 
+        if (const auto* I = P.get<IfStmt>())
+            return I->getThen() == Current || I->getElse() == Current;
+        if (const auto* W = P.get<WhileStmt>()) return W->getBody() == Current;
+        if (const auto* D = P.get<DoStmt>()) return D->getBody() == Current;
+        if (const auto* F = P.get<ForStmt>())
+            return F->getBody() == Current || F->getInc() == Current || F->getInit() == Current;
+        if (const auto* R = P.get<CXXForRangeStmt>()) return R->getBody() == Current;
+        if (const auto* Conditional = P.get<ConditionalOperator>()) {
+            if (Conditional->getCond() == Current) return false;
+            Current = Conditional;
+            continue;
+        }
+        if (const auto* L = P.get<LabelStmt>()) return L->getSubStmt() == Current;
+        if (const auto* L = P.get<SwitchCase>()) return L->getSubStmt() == Current;
+        if (const auto* Paren = P.get<ParenExpr>()) {
+            Current = Paren;
+            continue;
+        }
+        if (const auto* B = P.get<BinaryOperator>()) {
+            if (B->getOpcode() != BO_Comma) return false;
+            if (B->getLHS() == Current) return true;
+            Current = B;
+            continue;
+        }
         // ExprWithCleanups is a transparent wrapper; keep walking.
         if (const auto* EWC = P.get<ExprWithCleanups>()) {
             Current = EWC;
@@ -42,8 +66,7 @@ static bool isResultDiscarded(const Expr* E, ASTContext& Ctx) {
         // Void cast (both C-style and static_cast<void>) — explicitly discarded.
         if (const auto* Cast = P.get<CastExpr>()) {
             if (Cast->getType()->isVoidType()) {
-                Current = Cast;
-                continue;
+                return true;
             }
         }
 
@@ -71,12 +94,19 @@ void SdcAlgorithmResultUsedCheck::registerMatchers(MatchFinder* Finder) {
         this
     );
 
+    Finder->addMatcher(
+        cxxMemberCallExpr(
+            callee(cxxMethodDecl(hasName("release"),
+                ofClass(classTemplateSpecializationDecl(hasName("::std::unique_ptr"))))),
+            unless(isExpansionInSystemHeader())
+        ).bind("memberResult"), this);
+
     // Member empty() — .empty() call on any object.
     Finder->addMatcher(
         cxxMemberCallExpr(
             callee(cxxMethodDecl(hasName("empty"))),
             unless(isExpansionInSystemHeader())
-        ).bind("empty"),
+        ).bind("memberResult"),
         this
     );
 
@@ -114,7 +144,7 @@ void SdcAlgorithmResultUsedCheck::check(const MatchFinder::MatchResult& Result) 
         return;
     }
 
-    if (const auto* MCE = Result.Nodes.getNodeAs<CXXMemberCallExpr>("empty")) {
+    if (const auto* MCE = Result.Nodes.getNodeAs<CXXMemberCallExpr>("memberResult")) {
         if (!isInAnalyzedCode(*MCE, MCE->getBeginLoc(), *Ctx)) return;
         // Only flag std library empty() per the rule.
         const CXXMethodDecl* MD = MCE->getMethodDecl();
@@ -125,7 +155,7 @@ void SdcAlgorithmResultUsedCheck::check(const MatchFinder::MatchResult& Result) 
                  AnalysisInstances.claim(*MCE, MCE->getBeginLoc(), *Ctx)) {
                 (void)Instance;
                 diag(MCE->getBeginLoc(),
-                     "the result of 'empty' shall be used");
+                     "the result of '%0' shall be used") << MD->getName();
             }
         }
         return;

@@ -66,6 +66,7 @@ void SdcRefQualifiedReturnCheck::check(const MatchFinder::MatchResult &Result) {
         if (M->getRefQualifier() == RQ_LValue && M->isConst())
             for (const auto *Other : M->getParent()->methods()) {
                 if (Other->getDeclName() != M->getDeclName() || Other->getRefQualifier() != RQ_RValue ||
+                    Other->getMethodQualifiers() != M->getMethodQualifiers() ||
                     Other->getNumParams() != M->getNumParams() || Other->isVariadic() != M->isVariadic()) continue;
                 bool Same = true;
                 for (unsigned I = 0; I < M->getNumParams(); ++I)

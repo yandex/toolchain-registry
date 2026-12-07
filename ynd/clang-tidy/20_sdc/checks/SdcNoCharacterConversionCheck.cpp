@@ -62,6 +62,41 @@ namespace clang {
                              : QualType{};
                 }
 
+                bool isCharacterSwitchPromotion(const CastExpr* CE, ASTContext& Ctx) {
+                    if (!isa<ImplicitCastExpr>(CE)) return false;
+                    auto Parents = Ctx.getParents(*CE);
+                    if (Parents.empty()) return false;
+                    if (const auto* Constant = Parents[0].get<ConstantExpr>())
+                        Parents = Ctx.getParents(*Constant);
+                    if (Parents.empty()) return false;
+                    const SwitchStmt* Switch = Parents[0].get<SwitchStmt>();
+                    if (Switch && Switch->getCond() != CE) return false;
+                    if (!Switch) {
+                        const auto* Label = Parents[0].get<CaseStmt>();
+                        if (!Label) return false;
+                        const Expr* Value = Label->getLHS();
+                        if (const auto* C = dyn_cast<ConstantExpr>(Value)) Value = C->getSubExpr();
+                        if (Value != CE) return false;
+                        auto Node = DynTypedNode::create(*Label);
+                        while (!Switch) {
+                            auto Enclosing = Ctx.getParents(Node);
+                            if (Enclosing.empty()) return false;
+                            Node = Enclosing[0];
+                            Switch = Node.get<SwitchStmt>();
+                        }
+                    }
+                    const auto T = preCastType(Switch->getCond());
+                    if (!isCharacterCategory(T)) return false;
+                    for (auto* L = Switch->getSwitchCaseList(); L; L = L->getNextSwitchCase()) {
+                        const auto* Label = dyn_cast<CaseStmt>(L);
+                        if (!Label) continue;
+                        const Expr* Value = Label->getLHS();
+                        if (const auto* C = dyn_cast<ConstantExpr>(Value)) Value = C->getSubExpr();
+                        if (preCastType(Value) != T) return false;
+                    }
+                    return true;
+                }
+
             } // namespace
 
             SdcNoCharacterConversionCheck::SdcNoCharacterConversionCheck(
@@ -99,7 +134,7 @@ namespace clang {
                 // (void)c is a discard, not a conversion.
                 if (DstTy->isVoidType()) return;
 
-                if (inUnevaluatedContext(CE, Ctx)) return;
+                if (inUnevaluatedContext(CE, Ctx) || isCharacterSwitchPromotion(CE, Ctx)) return;
 
                 // Equality between two operands of the same character type:
                 // clang promotes both to int; exempt by the rule.

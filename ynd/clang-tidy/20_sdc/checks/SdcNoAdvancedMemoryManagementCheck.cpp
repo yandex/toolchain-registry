@@ -97,6 +97,7 @@ namespace clang {
             // Rules 1 & 2 for the <memory> function list. The base class
             // matches both calls and address-of references against these names.
             static const StringRef ProhibitedAdvancedMemoryFunctions[] = {
+                "::std::get_temporary_buffer", "::std::return_temporary_buffer",
                 "::std::launder",
                 "::std::uninitialized_default_construct",
                 "::std::uninitialized_value_construct",

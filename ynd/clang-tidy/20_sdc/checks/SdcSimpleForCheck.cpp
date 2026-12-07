@@ -14,36 +14,49 @@ const VarDecl *variable(const Expr *E) {
     if (const auto *R = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts())) return dyn_cast<VarDecl>(R->getDecl());
     return nullptr;
 }
-class ReferenceSearch : public RecursiveASTVisitor<ReferenceSearch> {
-public:
-    explicit ReferenceSearch(const VarDecl *Variable) : Variable(Variable) {}
-    bool Found = false;
-    bool VisitDeclRefExpr(DeclRefExpr *E) { Found |= E->getDecl() == Variable; return true; }
-private:
-    const VarDecl *Variable;
-};
 class LoopAliases : public RecursiveASTVisitor<LoopAliases> {
 public:
     explicit LoopAliases(const VarDecl *Variable) : Variable(Variable) {}
     bool Found = false;
+
     bool VisitVarDecl(VarDecl *D) {
-        if (D->hasInit() && mutableTarget(D->getType())) Found |= references(D->getInit());
+        if (D->hasInit()) check(D->getType(), D->getInit());
+        return true;
+    }
+    bool VisitBinaryOperator(BinaryOperator *B) {
+        if (B->getOpcode() == BO_Assign) check(B->getLHS()->getType(), B->getRHS());
         return true;
     }
     bool VisitCallExpr(CallExpr *Call) {
         const auto *F = Call->getDirectCallee();
-        if (!F) return true;
-        unsigned Offset = isa<CXXOperatorCallExpr>(Call) && isa<CXXMethodDecl>(F) ? 1 : 0;
-        for (unsigned I = 0; I < F->getNumParams() && I+Offset < Call->getNumArgs(); ++I)
-            if (mutableTarget(F->getParamDecl(I)->getType())) Found |= references(Call->getArg(I+Offset));
+        const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && F &&
+            isa<CXXMethodDecl>(F) && cast<CXXMethodDecl>(F)->isImplicitObjectMemberFunction();
+        QualType T = Call->getCallee()->getType();
+        if (T->isPointerType()) T = T->getPointeeType();
+        const auto *Proto = T->getAs<FunctionProtoType>();
+        if (F) {
+            for (unsigned I = 0; I < F->getNumParams() && I + Offset < Call->getNumArgs(); ++I)
+                check(F->getParamDecl(I)->getType(), Call->getArg(I + Offset));
+        } else if (Proto) {
+            for (unsigned I = 0; I < Proto->getNumParams() && I < Call->getNumArgs(); ++I)
+                check(Proto->getParamType(I), Call->getArg(I));
+        }
         return true;
     }
+
 private:
-    static bool mutableTarget(QualType T) {
-        return (T->isPointerType() || T->isReferenceType()) && !T->getPointeeType().isConstQualified();
-    }
-    bool references(const Expr *E) {
-        ReferenceSearch Search(Variable); Search.TraverseStmt(const_cast<Expr *>(E)); return Search.Found;
+    void check(QualType Target, const Expr *Source) {
+        if ((!Target->isReferenceType() && !Target->isPointerType()) ||
+            Target->getPointeeType().isConstQualified()) return;
+        Source = Source->IgnoreParenImpCasts();
+        if (const auto *C = dyn_cast<ConditionalOperator>(Source)) {
+            check(Target, C->getTrueExpr());
+            check(Target, C->getFalseExpr());
+        } else if (Target->isReferenceType()) {
+            Found |= variable(Source) == Variable;
+        } else if (const auto *Address = dyn_cast<UnaryOperator>(Source)) {
+            Found |= Address->getOpcode() == UO_AddrOf && variable(Address->getSubExpr()) == Variable;
+        }
     }
     const VarDecl *Variable;
 };
@@ -56,6 +69,10 @@ bool simpleFor(const ForStmt *F, ASTContext &C) {
     if (!DS || !DS->isSingleDecl()) return false;
     const auto *Counter = dyn_cast<VarDecl>(DS->getSingleDecl());
     if (!Counter || !Counter->hasInit() || !Counter->getType()->isIntegerType()) return false;
+    const QualType T = Counter->getType();
+    if (T->isBooleanType() || (T->isAnyCharacterType() &&
+        !T->isSpecificBuiltinType(BuiltinType::SChar) &&
+        !T->isSpecificBuiltinType(BuiltinType::UChar))) return false;
     const auto *Cond = dyn_cast_or_null<BinaryOperator>(F->getCond() ? F->getCond()->IgnoreParenImpCasts() : nullptr);
     if (!Cond || !Cond->isRelationalOp()) return false;
     const Expr *Bound = nullptr;

@@ -48,7 +48,9 @@ namespace clang {
                 MatchFinder* Finder) {
                 Finder->addMatcher(
                     implicitCastExpr(unless(isExpansionInSystemHeader()),
-                                     hasCastKind(CK_FunctionToPointerDecay))
+                                     anyOf(hasCastKind(CK_FunctionToPointerDecay),
+                                           allOf(hasCastKind(CK_UserDefinedConversion),
+                                                 hasType(pointerType(pointee(functionType()))))))
                         .bind("cast"),
                     this);
             }

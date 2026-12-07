@@ -138,6 +138,7 @@
 #include "SdcNoVectorBoolCheck.h"
 #include "SdcNoVirtualInheritanceCheck.h"
 #include "SdcNumericAssignmentCheck.h"
+#include "SdcPairedGlobalDeleteCheck.h"
 #include "SdcOverrideDefaultArgCheck.h"
 #include "SdcPointerIndirectionCheck.h"
 #include "SdcPragmaOnceCheck.h"
@@ -277,6 +278,7 @@ public:
         CheckFactories.registerCheck<sdc::SdcNoFunctionalCastStatementCheck>("sdc-no-functional-cast-statement");
         CheckFactories.registerCheck<sdc::SdcNoGlobalVariablesCheck>("sdc-no-global-variables");
         CheckFactories.registerCheck<sdc::SdcNoGotoCheck>("sdc-no-goto");
+        CheckFactories.registerCheck<sdc::SdcNoGotoCheck>("sdc-goto-enclosure");
         CheckFactories.registerCheck<sdc::SdcNoImplicitThisCaptureCheck>("sdc-no-implicit-this-capture");
         CheckFactories.registerCheck<sdc::SdcNoInheritedFunctionConcealingCheck>("sdc-no-inherited-function-concealing");
         CheckFactories.registerCheck<sdc::SdcNoIntEnumVoidPtrToPointerCastCheck>("sdc-no-int-enum-voidptr-to-pointer-cast");
@@ -312,6 +314,7 @@ public:
         CheckFactories.registerCheck<sdc::SdcNoVectorBoolCheck>("sdc-no-vector-bool");
         CheckFactories.registerCheck<sdc::SdcNoVirtualInheritanceCheck>("sdc-no-virtual-inheritance");
         CheckFactories.registerCheck<sdc::SdcNumericAssignmentCheck>("sdc-numeric-assignment");
+        CheckFactories.registerCheck<sdc::SdcPairedGlobalDeleteCheck>("sdc-paired-global-delete");
         CheckFactories.registerCheck<sdc::SdcOverrideDefaultArgCheck>("sdc-override-default-arg");
         CheckFactories.registerCheck<sdc::SdcPointerIndirectionCheck>("sdc-pointer-indirection");
         CheckFactories.registerCheck<sdc::SdcPragmaOnceCheck>("sdc-pragma-once");

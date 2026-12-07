@@ -41,6 +41,12 @@ void SdcInitializeMembersCheck::check(const MatchFinder::MatchResult &Result) {
             Subject = std::string(Ctor->isExplicitlyDefaulted() ? "defaulted constructor '" : "constructor '") +
                 Ctor->getQualifiedNameAsString() + "'";
         }
+    } else if (const auto *Using = dyn_cast<UsingDecl>(D)) {
+        if (Using->getDeclName().getNameKind() != DeclarationName::CXXConstructorName) return;
+        const auto *Owner = dyn_cast<CXXRecordDecl>(Using->getDeclContext());
+        if (!Owner || !Owner->hasDefinition()) return;
+        Missing = missingMembers(Owner->getDefinition(), nullptr, C);
+        Subject = "inherited constructors of '" + Owner->getQualifiedNameAsString() + "'";
     } else if (const auto *R = dyn_cast<CXXRecordDecl>(D)) {
         if (R->isThisDeclarationADefinition() && !R->isAggregate() && !R->hasUserDeclaredConstructor() && !R->isLambda()) {
             Missing = missingMembers(R, nullptr, C);

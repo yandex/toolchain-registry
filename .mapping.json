@@ -519,6 +519,8 @@
   "ynd/clang-tidy/20_sdc/checks/SdcNumericAssignmentCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcNumericAssignmentCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcOverrideDefaultArgCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcOverrideDefaultArgCheck.cpp",
   "ynd/clang-tidy/20_sdc/checks/SdcOverrideDefaultArgCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcOverrideDefaultArgCheck.h",
+  "ynd/clang-tidy/20_sdc/checks/SdcPairedGlobalDeleteCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcPairedGlobalDeleteCheck.cpp",
+  "ynd/clang-tidy/20_sdc/checks/SdcPairedGlobalDeleteCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcPairedGlobalDeleteCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcPointerIndirectionCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcPointerIndirectionCheck.cpp",
   "ynd/clang-tidy/20_sdc/checks/SdcPointerIndirectionCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcPointerIndirectionCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcPolicyDiagnostic.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcPolicyDiagnostic.h",

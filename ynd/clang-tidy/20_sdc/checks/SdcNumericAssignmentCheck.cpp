@@ -54,7 +54,7 @@ namespace clang {
                     return static_cast<unsigned>(Ctx.getTypeSize(T));
                 }
 
-                bool isIdExpression(const Expr* E) {
+                bool isWideningSource(const Expr* E) {
                     if (!E) return false;
                     const Expr* Stripped = E->IgnoreParenImpCasts();
                     return isa<DeclRefExpr>(Stripped) ||
@@ -111,6 +111,7 @@ namespace clang {
                 bool argIsOverloadIndependent(const CallExpr* Call,
                                               unsigned ArgIdx) {
                     const auto* Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+                    if (!Call->getDirectCallee()) return true;
                     if (!Method) return false;
 
                     const Expr* Callee = Call->getCallee()->IgnoreParenImpCasts();
@@ -206,6 +207,8 @@ namespace clang {
                 Finder->addMatcher(
                     callExpr(unless(isExpansionInSystemHeader())).bind("call"),
                     this);
+                Finder->addMatcher(initListExpr(unless(isExpansionInSystemHeader())).bind("aggregate"), this);
+                Finder->addMatcher(switchStmt(unless(isExpansionInSystemHeader())).bind("switch"), this);
                 Finder->addMatcher(
                     cxxConstructExpr(unless(isExpansionInSystemHeader()))
                         .bind("ctor"),
@@ -264,17 +267,16 @@ namespace clang {
                         unsigned DS = bitSize(DstT, Ctx);
                         if (SS == DS) return; // already same type at this point
                         if (SS < DS) {
-                            // Widening: per rule 2, source must be an id-expr.
+                            // Widening: per rule 2, an identifier or class member access is permitted.
                             if (AllowNonIdWiden ||
-                                isIdExpression(Src)) {
+                                isWideningSource(Src)) {
                                 return;
                             }
                             Check.diag(
                                 Src->getExprLoc(),
                                 "implicit widening of a non-id-expression "
                                 "from %0 to %1 in %2; widening is permitted "
-                                "only when the source is an id-expression "
-                                "(a named variable or member access)")
+                                "only from an id-expression or a class member access")
                                 << Src->IgnoreImpCasts()->getType() << Dst
                                 << ContextLabel;
                             return;
@@ -354,6 +356,39 @@ namespace clang {
                 const MatchFinder::MatchResult& Result) {
                 ASTContext& Ctx = *Result.Context;
 
+                if (const auto* SS = Result.Nodes.getNodeAs<SwitchStmt>("switch")) {
+                    for (auto* L = SS->getSwitchCaseList(); L; L = L->getNextSwitchCase()) {
+                        const auto* Case = dyn_cast<CaseStmt>(L);
+                        if (!Case) continue;
+                        const Expr* Value = Case->getLHS();
+                        if (const auto* K = dyn_cast<ConstantExpr>(Value)) Value = K->getSubExpr();
+                        checkGeneralAssignment(Value, SS->getCond()->getType(), Ctx, *this, "case label");
+                    }
+                    return;
+                }
+                if (const auto* List = Result.Nodes.getNodeAs<InitListExpr>("aggregate")) {
+                    if (!List->isSemanticForm() || List->getType().isNull() ||
+                        List->getType()->isDependentType()) return;
+                    if (const auto* Array = Ctx.getAsArrayType(List->getType())) {
+                        for (const Expr* Init : List->inits())
+                            checkGeneralAssignment(Init, Array->getElementType(), Ctx, *this, "array initialization");
+                    } else if (const auto* RD = List->getType()->getAsCXXRecordDecl()) {
+                        if (RD->isUnion()) {
+                            const auto* Field = List->getInitializedFieldInUnion();
+                            if (Field && List->getNumInits())
+                                checkGeneralAssignment(List->getInit(0), Field->getType(), Ctx, *this, "field initialization");
+                        } else {
+                            unsigned I = RD->getNumBases();
+                            for (const auto* Field : RD->fields()) {
+                                if (Field->isUnnamedBitField()) continue;
+                                if (I >= List->getNumInits()) break;
+                                checkGeneralAssignment(List->getInit(I++), Field->getType(), Ctx, *this, "field initialization");
+                            }
+                        }
+                    }
+                    return;
+                }
+
                 if (const auto* VD = Result.Nodes.getNodeAs<VarDecl>("var")) {
                     if (VD->isImplicit()) return;
                     if (isa<ParmVarDecl>(VD)) return; // default-arg init
@@ -409,8 +444,17 @@ namespace clang {
                 if (const auto* CE =
                         Result.Nodes.getNodeAs<CallExpr>("call")) {
                     const FunctionDecl* FD = CE->getDirectCallee();
-                    unsigned NumParams = FD ? FD->getNumParams() : 0;
-                    bool Variadic = FD ? FD->isVariadic() : false;
+                    const FunctionProtoType* Proto = CE->getCallee()->getType()->getAs<FunctionProtoType>();
+                    if (!Proto && CE->getCallee()->getType()->isFunctionPointerType())
+                        Proto = CE->getCallee()->getType()->getPointeeType()->getAs<FunctionProtoType>();
+                    if (!Proto && !FD) {
+                        const auto* Member = dyn_cast<BinaryOperator>(CE->getCallee()->IgnoreParens());
+                        if (Member && Member->isPtrMemOp())
+                            Proto = Member->getRHS()->getType()->getPointeeType()->getAs<FunctionProtoType>();
+                    }
+                    if (!FD && !Proto) return;
+                    unsigned NumParams = FD ? FD->getNumParams() : Proto->getNumParams();
+                    bool Variadic = FD ? FD->isVariadic() : Proto->isVariadic();
                     const auto* Method = dyn_cast_or_null<CXXMethodDecl>(FD);
                     unsigned ArgOffset = 0;
                     if (isa<CXXOperatorCallExpr>(CE) && Method &&
@@ -420,10 +464,12 @@ namespace clang {
                     for (unsigned I = ArgOffset; I < CE->getNumArgs(); ++I) {
                         const Expr* Arg = CE->getArg(I);
                         if (!Arg) continue;
+                        if (const auto* Default = dyn_cast<CXXDefaultArgExpr>(Arg)) Arg = Default->getExpr();
+                        if (!Arg) continue;
                         unsigned ParamIdx = I - ArgOffset;
                         if (ParamIdx < NumParams) {
                             checkCallArg(CE, ParamIdx, Arg,
-                                         FD->getParamDecl(ParamIdx)->getType(),
+                                         FD ? FD->getParamDecl(ParamIdx)->getType() : Proto->getParamType(ParamIdx),
                                          /*Variadic=*/false, Ctx, *this);
                         } else if (Variadic) {
                             checkCallArg(CE, ParamIdx, Arg, QualType(),

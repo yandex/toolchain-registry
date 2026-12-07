@@ -5,7 +5,6 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
-#include <optional>
 
 using namespace clang::ast_matchers;
 
@@ -21,7 +20,13 @@ namespace clang {
                 QualType stripTypeWrappers(QualType Q) {
                     Q = Q.getUnqualifiedType();
                     while (true) {
-                        if (const auto* ET = dyn_cast<ElaboratedType>(Q))
+                        if (const auto* Alias = dyn_cast<TypedefType>(Q)) {
+                            auto Underlying = Alias->getDecl()->getUnderlyingType();
+                            const auto* Tag = Underlying->getAsTagDecl();
+                            if (!Tag || !Tag->getIdentifier() ||
+                                Alias->getDecl()->getIdentifier() != Tag->getIdentifier()) break;
+                            Q = QualType(Tag->getTypeForDecl(), 0);
+                        } else if (const auto* ET = dyn_cast<ElaboratedType>(Q))
                             Q = ET->getNamedType().getUnqualifiedType();
                         else if (const auto* ST = dyn_cast<SubstTemplateTypeParmType>(Q))
                             Q = ST->getReplacementType().getUnqualifiedType();
@@ -44,8 +49,14 @@ namespace clang {
                         const auto* TB = dyn_cast<TypedefType>(SB);
                         return TA && TB && TA->getDecl()->getCanonicalDecl() == TB->getDecl()->getCanonicalDecl();
                     }
+                    const auto* AliasA = dyn_cast<TemplateSpecializationType>(SA);
+                    const auto* AliasB = dyn_cast<TemplateSpecializationType>(SB);
+                    if ((AliasA && AliasA->isTypeAlias()) || (AliasB && AliasB->isTypeAlias())) {
+                        return AliasA && AliasB && AliasA->getTemplateName().getAsTemplateDecl() ==
+                            AliasB->getTemplateName().getAsTemplateDecl() && Ctx.hasSameUnqualifiedType(SA, SB);
+                    }
                     // Qualification can appear beneath references, pointers,
-                    // arrays and template arguments. Preserve alias identity at
+                    // and arrays. Preserve alias identity at
                     // every level instead of canonicalizing away typedef sugar.
                     if (const auto* PA = dyn_cast<PointerType>(SA)) {
                         const auto* PB = dyn_cast<PointerType>(SB);
@@ -60,53 +71,17 @@ namespace clang {
                         const auto* AB = dyn_cast<ArrayType>(SB);
                         return AB && sameAlias(AA->getElementType(), AB->getElementType(), Ctx);
                     }
-                    auto Template = [](QualType T, ArrayRef<TemplateArgument>& Args) -> const TemplateDecl* {
-                        if (const auto* ST = dyn_cast<TemplateSpecializationType>(T)) {
-                            Args = ST->template_arguments();
-                            return ST->getTemplateName().getAsTemplateDecl();
-                        }
-                        if (const auto* RT = dyn_cast<RecordType>(T)) {
-                            if (const auto* Spec = dyn_cast<ClassTemplateSpecializationDecl>(RT->getDecl())) {
-                                Args = Spec->getTemplateArgs().asArray();
-                                return Spec->getSpecializedTemplate();
-                            }
-                        }
-                        return nullptr;
-                    };
-                    ArrayRef<TemplateArgument> AArgs, BArgs;
-                    const TemplateDecl* AT = Template(SA, AArgs);
-                    const TemplateDecl* BT = Template(SB, BArgs);
-                    if (AT && BT && AT->getCanonicalDecl() == BT->getCanonicalDecl() && AArgs.size() == BArgs.size()) {
-                        for (unsigned I = 0; I < AArgs.size(); ++I) {
-                            const auto& AArg = AArgs[I];
-                            const auto& BArg = BArgs[I];
-                            if (AArg.getKind() == TemplateArgument::Type && BArg.getKind() == TemplateArgument::Type) {
-                                if (!sameAlias(AArg.getAsType(), BArg.getAsType(), Ctx)) return false;
-                            } else {
-                                auto Integral = [&](const TemplateArgument& Arg) -> std::optional<llvm::APSInt> {
-                                    if (Arg.getKind() == TemplateArgument::Integral) return Arg.getAsIntegral();
-                                    if (Arg.getKind() == TemplateArgument::Expression)
-                                        return Arg.getAsExpr()->getIntegerConstantExpr(Ctx);
-                                    return std::nullopt;
-                                };
-                                auto AV = Integral(AArg), BV = Integral(BArg);
-                                if (AV && BV) {
-                                    if (llvm::APSInt::compareValues(*AV, *BV) != 0) return false;
-                                } else if (AArg.getKind() == TemplateArgument::Expression &&
-                                           BArg.getKind() == TemplateArgument::Expression) {
-                                    llvm::FoldingSetNodeID AI, BI;
-                                    AArg.getAsExpr()->Profile(AI, Ctx, true);
-                                    BArg.getAsExpr()->Profile(BI, Ctx, true);
-                                    if (AI != BI) return false;
-                                } else if (!AArg.structurallyEquals(BArg)) return false;
-                            }
-                        }
+                    // Template argument aliases do not participate in this rule.
+                    if (SA->getAs<TemplateSpecializationType>() || SB->getAs<TemplateSpecializationType>())
+                        return Ctx.hasSameUnqualifiedType(SA, SB);
+                    if (const auto* FA = SA->getAs<FunctionProtoType>()) {
+                        const auto* FB = SB->getAs<FunctionProtoType>();
+                        if (!FB || FA->getNumParams() != FB->getNumParams() ||
+                            !sameAlias(FA->getReturnType(), FB->getReturnType(), Ctx)) return false;
+                        for (unsigned I = 0; I < FA->getNumParams(); ++I)
+                            if (!sameAlias(FA->getParamType(I), FB->getParamType(I), Ctx)) return false;
                         return true;
                     }
-                    // A substituted specialization may be represented by its
-                    // record type, while a written specialization retains sugar.
-                    // Compare the template and arguments before falling back to
-                    // printing; never erase a typedef to obtain this match.
                     const auto* RA = dyn_cast<RecordType>(SA);
                     const auto* RB = dyn_cast<RecordType>(SB);
                     if (RA && RB) return RA->getDecl()->getCanonicalDecl() == RB->getDecl()->getCanonicalDecl();

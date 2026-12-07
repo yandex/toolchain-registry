@@ -8,6 +8,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Type.h"
+#include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
@@ -23,6 +24,10 @@ SdcExceptionUnfriendlyNoexceptCheck::SdcExceptionUnfriendlyNoexceptCheck(
 
 void SdcExceptionUnfriendlyNoexceptCheck::registerMatchers(MatchFinder* Finder) {
     const auto noSys = unless(isExpansionInSystemHeader());
+
+    Finder->addMatcher(functionDecl(anyOf(hasOverloadedOperatorName("delete"),
+                                            hasOverloadedOperatorName("delete[]")),
+                                    noSys).bind("deallocation"), this);
 
     // Sub-clause 2: destructors.
     Finder->addMatcher(
@@ -71,9 +76,7 @@ namespace {
 // Returns true for exempt deleted member functions and template-dependent specs.
 bool isEffectivelyNoexcept(const FunctionDecl* FD) {
     if (!FD) return true;
-    if (FD->isDeleted() && isa<CXXMethodDecl>(FD)) {
-        return true; // Only deleted member functions are explicitly exempt.
-    }
+    if (FD->isDeleted()) return true;
     if (FD->isImplicit() && isa<CXXDestructorDecl>(FD)) {
         // Implicitly-declared destructors are noexcept(true) by default in C++11+
         return true;
@@ -112,7 +115,18 @@ bool inheritsFromStdException(const CXXRecordDecl* RD) {
 class ThrowingInitializerVisitor
     : public RecursiveASTVisitor<ThrowingInitializerVisitor> {
 public:
+    explicit ThrowingInitializerVisitor(ASTContext& Ctx) : Ctx(Ctx) {}
+    ASTContext& Ctx;
     const FunctionDecl* Throwing = nullptr;
+
+    bool dataTraverseStmtPre(Stmt* S) {
+        return !ExprMutationAnalyzer::isUnevaluated(S, Ctx);
+    }
+    bool TraverseLambdaExpr(LambdaExpr* E) {
+        for (auto* Init : E->capture_inits())
+            if (Init && !TraverseStmt(Init)) return false;
+        return true;
+    }
 
     bool VisitCXXConstructExpr(CXXConstructExpr* E) {
         if (!Throwing && !isEffectivelyNoexcept(E->getConstructor()))
@@ -128,29 +142,12 @@ public:
     }
 };
 
-class LambdaFinder : public RecursiveASTVisitor<LambdaFinder> {
-public:
-    const LambdaExpr* Found = nullptr;
-    bool VisitLambdaExpr(LambdaExpr* E) {
-        if (!Found) Found = E;
-        return false;
-    }
-};
-
-const FunctionDecl* callableFunction(const Expr* E) {
-    if (!E) return nullptr;
-    E = E->IgnoreParenImpCasts();
-    if (const auto* DRE = dyn_cast<DeclRefExpr>(E))
-        return dyn_cast<FunctionDecl>(DRE->getDecl());
-    if (const auto* LE = dyn_cast<LambdaExpr>(E))
-        return LE->getCallOperator();
-    // Conversion of a captureless lambda to a function pointer introduces a
-    // user-defined conversion call around the LambdaExpr.  Recover the source
-    // lambda so its operator() exception specification is checked.
-    LambdaFinder Finder;
-    Finder.TraverseStmt(const_cast<Expr*>(E));
-    if (Finder.Found) return Finder.Found->getCallOperator();
-    return nullptr;
+// Keep the exception specification before the argument conversion erases it.
+const FunctionProtoType* callbackPrototype(const Expr* Argument) {
+    QualType Type = Argument->IgnoreParenImpCasts()->getType();
+    if (Type.isNull()) return nullptr;
+    if (Type->isPointerType()) Type = Type->getPointeeType();
+    return Type->getAs<FunctionProtoType>();
 }
 
 bool isExitOrTerminateRegistration(const FunctionDecl* FD, const SourceManager &SM) {
@@ -167,6 +164,14 @@ bool isExitOrTerminateRegistration(const FunctionDecl* FD, const SourceManager &
 
 void SdcExceptionUnfriendlyNoexceptCheck::check(
     const MatchFinder::MatchResult& Result) {
+
+    if (const auto* FD = Result.Nodes.getNodeAs<FunctionDecl>("deallocation")) {
+        if (!isEffectivelyNoexcept(FD) &&
+            isInAnalyzedCode(*FD, FD->getLocation(), *Result.Context))
+            emitPolicyDiagnostic(*this, DynTypedNode::create(*FD), FD->getLocation(),
+                "deallocation function shall be noexcept", *Result.Context, AnalysisInstances);
+        return;
+    }
 
     // Sub-clause 2: destructor.
     if (const auto* Dtor = Result.Nodes.getNodeAs<CXXDestructorDecl>("dtor")) {
@@ -251,14 +256,14 @@ void SdcExceptionUnfriendlyNoexceptCheck::check(
         if (!CBoundary && !Registration) return;
 
         for (const Expr* Arg : Call->arguments()) {
-            const FunctionDecl* Callback = callableFunction(Arg);
-            if (!Callback || isEffectivelyNoexcept(Callback)) continue;
+            const auto* Prototype = callbackPrototype(Arg);
+            if (!Prototype || Prototype->hasDependentExceptionSpec() || Prototype->isNothrow()) continue;
             for (const Decl* Instance : AnalysisInstances.claim(
                      *Call, Arg->getExprLoc(), *Result.Context)) {
 
                 diagnoseAnalysisInstance(*this, Instance, *Result.Context, Arg->getExprLoc(),
-                     "function '%0' passed to %1 shall be noexcept", Callback->getQualifiedNameAsString()
-                    ,  (Registration ? "an exit or terminate handler"
+                     "function pointer passed to %0 shall be convertible to a pointer to a noexcept function",
+                     (Registration ? "an exit or terminate handler"
                                      : "an extern C function"));
             }
         }
@@ -276,7 +281,7 @@ void SdcExceptionUnfriendlyNoexceptCheck::check(
         if (!isInAnalyzedCode(*VD, VD->getLocation(), *Result.Context)) return;
         const FunctionDecl* Throwing = nullptr;
         if (const Expr* Init = VD->getInit()) {
-            ThrowingInitializerVisitor V;
+            ThrowingInitializerVisitor V(*Result.Context);
             V.TraverseStmt(const_cast<Expr*>(Init));
             Throwing = V.Throwing;
         } else {

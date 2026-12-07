@@ -10,10 +10,10 @@
 #include "clang/AST/Stmt.h"
 #include "clang/AST/Type.h"
 #include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
+#include "clang/Analysis/CFG.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include <optional>
 
 using namespace clang::ast_matchers;
 
@@ -27,7 +27,7 @@ SdcMovedFromStateCheck::SdcMovedFromStateCheck(StringRef Name,
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-static bool isStdMoveOrForward(const CallExpr* CE) {
+static bool isStdMoveExpression(const CallExpr* CE) {
     const Expr* Callee = CE->getCallee()->IgnoreParenCasts();
 
     auto nameIs = [](const NamedDecl* D, StringRef N) {
@@ -35,17 +35,16 @@ static bool isStdMoveOrForward(const CallExpr* CE) {
     };
     auto inStd = [](const NamedDecl* D) -> bool {
         if (!D) return false;
-        const auto* NS = dyn_cast<NamespaceDecl>(D->getDeclContext());
-        return NS && NS->isStdNamespace();
+        return D->isInStdNamespace();
     };
 
     if (const auto* DRE = dyn_cast<DeclRefExpr>(Callee)) {
         const NamedDecl* D = DRE->getDecl();
-        return (nameIs(D, "move") || nameIs(D, "forward")) && inStd(D);
+        return (nameIs(D, "move") || nameIs(D, "forward") || nameIs(D, "move_if_noexcept")) && inStd(D);
     }
     if (const auto* ULE = dyn_cast<UnresolvedLookupExpr>(Callee)) {
         const std::string N = ULE->getName().getAsString();
-        if (N != "move" && N != "forward") return false;
+        if (N != "move" && N != "forward" && N != "move_if_noexcept") return false;
         for (const NamedDecl* D : ULE->decls())
             if (inStd(D)) return true;
     }
@@ -59,7 +58,9 @@ static bool isStdMoveOrForward(const CallExpr* CE) {
 static bool isRValueCast(const Expr* E) {
     const auto* SC = dyn_cast<CXXStaticCastExpr>(E);
     if (!SC) return false;
-    return SC->getTypeAsWritten()->isRValueReferenceType();
+    return SC->getTypeAsWritten()->isRValueReferenceType() &&
+           SC->getType().getCanonicalType().getUnqualifiedType() ==
+               SC->getSubExpr()->IgnoreParenImpCasts()->getType().getCanonicalType().getUnqualifiedType();
 }
 
 // Returns the VarDecl being moved/forwarded, or nullptr.
@@ -85,70 +86,23 @@ static const VarDecl* getDirectVarDecl(const Expr* E) {
     return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
 }
 
-static const CallExpr* stdTie(const Expr* E) {
-    if (!E) return nullptr;
-    const auto* Call = dyn_cast<CallExpr>(E->IgnoreParenImpCasts()->IgnoreImplicit());
-    const auto* FD = Call ? Call->getDirectCallee() : nullptr;
-    if (!FD || !FD->getIdentifier() || FD->getName() != "tie") return nullptr;
-    const auto* NS = dyn_cast<NamespaceDecl>(FD->getDeclContext());
-    while (NS && NS->isInline()) NS = dyn_cast<NamespaceDecl>(NS->getParent());
-    return NS && NS->isStdNamespace() ? Call : nullptr;
-}
-
-// std::move/std::forward and an rvalue cast only change value category.  When
-// the result initializes a reference, no move operation consumes the object.
-static bool onlyBindsReference(const Expr* E, ASTContext& Ctx) {
-    const Expr* Current = E;
-    while (Current) {
-        const auto Parents = Ctx.getParents(*Current);
-        if (Parents.size() != 1) return false;
-
-        if (const auto* VD = Parents[0].get<VarDecl>())
-            return VD->getType()->isReferenceType();
-
-        const auto* Parent = Parents[0].get<Expr>();
-        if (!Parent) return false;
-        if (!isa<ParenExpr>(Parent) && !isa<ImplicitCastExpr>(Parent) &&
-            !isa<ExprWithCleanups>(Parent) &&
-            !isa<MaterializeTemporaryExpr>(Parent) &&
-            !isa<CXXBindTemporaryExpr>(Parent))
-            return false;
-        Current = Parent;
-    }
-    return false;
-}
-
-static bool isStdClearCall(const CXXMemberCallExpr* MCE) {
-    const auto* MD = MCE->getMethodDecl();
-    if (!MD || !MD->getIdentifier() || MD->getName() != "clear" ||
-        MD->getNumParams() != 0)
-        return false;
-
-    for (const DeclContext* DC = MD->getDeclContext(); DC;
-         DC = DC->getParent())
-        if (const auto* NS = dyn_cast<NamespaceDecl>(DC))
-            if (NS->isStdNamespace()) return true;
-    return false;
-}
-
 // Standard smart pointers have a specified empty/null state after move and
 // may be queried or moved again safely.
 static bool hasSpecifiedMovedFromState(const VarDecl* VD) {
-    QualType T = VD->getType().getCanonicalType();
+    QualType T = VD->getType().getNonReferenceType().getCanonicalType();
     const auto* RD = T->getAsCXXRecordDecl();
     if (!RD) return false;
     if (!RD->getIdentifier() ||
-        (RD->getName() != "unique_ptr" && RD->getName() != "shared_ptr"))
+        (RD->getName() != "unique_ptr" && RD->getName() != "shared_ptr" && RD->getName() != "weak_ptr"))
         return false;
-    const auto* NS = dyn_cast<NamespaceDecl>(RD->getDeclContext());
-    return NS && NS->isStdNamespace();
+    return RD->isInStdNamespace();
 }
 
 // Only source-level named objects can subsequently be referred to by user
 // code.  Compiler-generated and unnamed parameters otherwise produce blank,
 // unactionable diagnostics at their enclosing declaration.
 static bool isTrackableMovedObject(const VarDecl* VD) {
-    return VD && !VD->isImplicit() && VD->getIdentifier();
+    return VD && VD->isLocalVarDeclOrParm() && !VD->hasExternalStorage() && !VD->isImplicit() && VD->getIdentifier();
 }
 
 // ─── Per-function visitor ────────────────────────────────────────────────────
@@ -158,90 +112,7 @@ class MovedFromVisitor : public RecursiveASTVisitor<MovedFromVisitor> {
     ClangTidyCheck& Check;
 
     // VD → source location of the move that put it in the moved-from state.
-    struct MoveInfo {
-        SourceLocation Location;
-        llvm::DenseMap<const VarDecl*, bool> Booleans;
-        const ForStmt* LastIteration = nullptr;
-    };
-    using MoveState = llvm::DenseMap<const VarDecl*, MoveInfo>;
-    const ForStmt* ActiveLastIteration = nullptr;
-    llvm::SmallVector<const ForStmt*, 4> ForLoops;
-
-    void recordMove(const VarDecl* VD, SourceLocation Location) {
-        MoveInfo Info;
-        Info.Location = Location;
-        Info.LastIteration = ActiveLastIteration;
-        MovedFrom[VD] = std::move(Info);
-    }
-
-    // Facts are attached to moved paths, rather than the merged execution
-    // state. E.g. moving x and then setting processed=true makes !processed
-    // incompatible with that move even when an unmoved path also reaches it.
-    void filterBoolean(const Expr* E, bool Value) {
-        E = E->IgnoreParenImpCasts();
-        if (const auto* U = dyn_cast<UnaryOperator>(E)) {
-            if (U->getOpcode() == UO_LNot) { filterBoolean(U->getSubExpr(), !Value); return; }
-        }
-        const auto* VD = getDirectVarDecl(E);
-        if (!VD || !VD->getType()->isBooleanType()) return;
-        llvm::SmallVector<const VarDecl*, 4> Remove;
-        for (const auto& [Object, Info] : MovedFrom) {
-            auto I = Info.Booleans.find(VD);
-            if (I != Info.Booleans.end() && I->second != Value) Remove.push_back(Object);
-        }
-        for (const VarDecl* Object : Remove) MovedFrom.erase(Object);
-    }
-
-    llvm::DenseSet<const VarDecl*> EscapingFlags;
-
-    void assignBoolean(const VarDecl* VD, const Expr* RHS) {
-        if (!VD || !VD->isLocalVarDecl() || VD->getType().isVolatileQualified() ||
-            EscapingFlags.contains(VD) || !VD->getType()->isBooleanType()) return;
-        auto Value = RHS ? RHS->getIntegerConstantExpr(Ctx) : std::nullopt;
-        for (auto& [Object, Info] : MovedFrom) {
-            if (Value) Info.Booleans[VD] = *Value != 0;
-            else Info.Booleans.erase(VD);
-        }
-    }
-
-    const ForStmt* lastIterationGuard(const Expr* E) {
-        if (ForLoops.empty()) return nullptr;
-        const ForStmt* Loop = ForLoops.back();
-        const auto* Cond = dyn_cast_or_null<BinaryOperator>(Loop->getCond());
-        const auto* Inc = dyn_cast_or_null<UnaryOperator>(Loop->getInc());
-        const auto* Eq = dyn_cast<BinaryOperator>(E->IgnoreParenImpCasts());
-        if (!Cond || Cond->getOpcode() != BO_LT || !Inc || !Inc->isIncrementOp() ||
-            !Eq || Eq->getOpcode() != BO_EQ) return nullptr;
-        const VarDecl* Index = getDirectVarDecl(Cond->getLHS());
-        if (!Index || !Index->getType()->isUnsignedIntegerType() ||
-            getDirectVarDecl(Inc->getSubExpr()) != Index) return nullptr;
-        const auto* Add = dyn_cast<BinaryOperator>(Eq->getLHS()->IgnoreParenImpCasts());
-        if (!Add || Add->getOpcode() != BO_Add || getDirectVarDecl(Add->getLHS()) != Index ||
-            !Ctx.hasSameUnqualifiedType(Add->getType(), Index->getType()) ||
-            !Ctx.hasSameUnqualifiedType(Cond->getRHS()->getType(), Index->getType())) return nullptr;
-        auto One = Add->getRHS()->getIntegerConstantExpr(Ctx);
-        if (!One || *One != 1) return nullptr;
-        llvm::FoldingSetNodeID Bound, GuardBound;
-        Cond->getRHS()->IgnoreParenImpCasts()->Profile(Bound, Ctx, true);
-        Eq->getRHS()->IgnoreParenImpCasts()->Profile(GuardBound, Ctx, true);
-        if (Bound != GuardBound) return nullptr;
-        // Restrict the proof to a stable bound and an unmodified induction
-        // variable. In particular, a mutable container's size is not stable.
-        ExprMutationAnalyzer Mutations(*Loop->getBody(), Ctx);
-        if (Mutations.isMutated(Index)) return nullptr;
-        const Expr* Limit = Cond->getRHS()->IgnoreParenImpCasts();
-        const VarDecl* BoundVar = getDirectVarDecl(Limit);
-        if (const auto* Call = dyn_cast<CXXMemberCallExpr>(Limit)) {
-            const auto* Method = Call->getMethodDecl();
-            if (!Method || !Method->isConst() || Method->getName() != "size" || Call->getNumArgs()) return nullptr;
-            const auto* Record = Method->getParent();
-            if (!Record->getIdentifier() || Record->getName() != "vector" || !Record->isInStdNamespace()) return nullptr;
-            BoundVar = getDirectVarDecl(Call->getImplicitObjectArgument());
-            if (!BoundVar || !BoundVar->getType().getNonReferenceType().isConstQualified()) return nullptr;
-        } else if (!BoundVar && !Limit->getIntegerConstantExpr(Ctx)) return nullptr;
-        if (BoundVar && Mutations.isMutated(BoundVar)) return nullptr;
-        return Loop;
-    }
+    using MoveState = llvm::DenseMap<const VarDecl*, SourceLocation>;
     MoveState MovedFrom;
     bool Reachable = true;
 
@@ -269,26 +140,13 @@ class MovedFromVisitor : public RecursiveASTVisitor<MovedFromVisitor> {
             return;
         }
         Into.Reachable = true;
-        for (const auto& [VD, Info] : From.Moved) {
-            auto [I, Inserted] = Into.Moved.try_emplace(VD, Info);
-            if (Inserted) continue;
-            auto& Existing = I->second;
-            if (Existing.LastIteration != Info.LastIteration) Existing.LastIteration = nullptr;
-            llvm::SmallVector<const VarDecl*, 4> Forget;
-            for (const auto& [Flag, Value] : Existing.Booleans) {
-                auto F = Info.Booleans.find(Flag);
-                if (F == Info.Booleans.end() || F->second != Value) Forget.push_back(Flag);
-            }
-            for (const VarDecl* Flag : Forget) Existing.Booleans.erase(Flag);
-        }
+        for (const auto& [VD, Location] : From.Moved)
+            Into.Moved.try_emplace(VD, Location);
     }
 
     // Loop re-traversal deliberately visits some AST nodes more than once.
     // Keep diagnostics unique by spelling location.
     llvm::DenseSet<unsigned> ReportedUses;
-
-    // Guards against recursive re-entry while processing the argument of a move.
-    bool InMoveArg = false;
 
 public:
     MovedFromVisitor(ASTContext& C, ClangTidyCheck& Ch) : Ctx(C), Check(Ch) {}
@@ -301,112 +159,204 @@ public:
                !ExprMutationAnalyzer::isUnevaluated(S, Ctx);
     }
 
-    void run(const FunctionDecl* FD) {
-        struct FlagUses : RecursiveASTVisitor<FlagUses> {
-            ASTContext& Ctx;
-            llvm::DenseSet<const VarDecl*>& Escaping;
-            FlagUses(ASTContext& C, llvm::DenseSet<const VarDecl*>& E) : Ctx(C), Escaping(E) {}
-            bool VisitDeclRefExpr(DeclRefExpr* E) {
-                const auto* VD = dyn_cast<VarDecl>(E->getDecl());
-                if (!VD || !VD->getType()->isBooleanType()) return true;
-                DynTypedNode N = DynTypedNode::create(*E);
-                while (true) {
-                    auto Parents = Ctx.getParents(N);
-                    if (Parents.size() != 1) break;
-                    const auto& P = Parents[0];
-                    if (P.get<ParenExpr>()) { N = P; continue; }
-                    if (const auto* Cast = P.get<ImplicitCastExpr>())
-                        if (Cast->getCastKind() == CK_LValueToRValue) return true;
-                    if (const auto* Assign = P.get<BinaryOperator>())
-                        if (Assign->getOpcode() == BO_Assign && Assign->getLHS() == N.get<Expr>()) return true;
-                    break;
+    static bool containsGoto(const Stmt* S) {
+        if (!S || isa<LambdaExpr>(S)) return false;
+        if (isa<GotoStmt, IndirectGotoStmt>(S)) return true;
+        return llvm::any_of(S->children(), containsGoto);
+    }
+
+    // Jumps may enter a nested statement or bypass a reinitialization. Use
+    // basic-block successors for functions that cannot be walked structurally.
+    void runWithJumps(const FunctionDecl* FD, Stmt* Body) {
+        CFG::BuildOptions Options;
+        Options.PruneTriviallyFalseEdges = false;
+        Options.AddEHEdges = true;
+        Options.setAllAlwaysAdd();
+        auto Graph = CFG::buildCFG(FD, Body, &Ctx, Options);
+        if (!Graph) return;
+        llvm::DenseMap<const CFGBlock*, FlowState> Entries;
+        const CFGBlock* Entry = &Graph->getEntry();
+        Entries[Entry] = flow();
+        llvm::SmallVector<const CFGBlock*, 16> Pending{Entry};
+        while (!Pending.empty()) {
+            const CFGBlock* Block = Pending.pop_back_val();
+            restore(Entries.lookup(Block));
+            bool Returning = false;
+            for (const auto& Element : *Block) {
+                auto Node = Element.getAs<CFGStmt>();
+                if (!Node) continue;
+                const Stmt* S = Node->getStmt();
+                if (const auto* D = dyn_cast<DeclStmt>(S)) {
+                    for (const Decl* V : D->decls())
+                        if (const auto* Var = dyn_cast<VarDecl>(V)) MovedFrom.erase(Var);
+                } else if (const auto* R = dyn_cast<ReturnStmt>(S)) {
+                    checkReturn(R->getReturnLoc());
+                    Returning = true;
+                } else if (const auto* E = dyn_cast<Expr>(S)) {
+                    transferJumpExpression(E);
+                    Returning |= isa<CXXThrowExpr>(E);
                 }
-                Escaping.insert(VD);
-                return true;
             }
-        };
-        if (const Stmt* Body = FD->getBody()) {
-            FlagUses Uses(Ctx, EscapingFlags);
-            Uses.TraverseStmt(const_cast<Stmt*>(Body));
-            TraverseStmt(const_cast<Stmt*>(Body));
+            for (auto Next : Block->succs()) {
+                const CFGBlock* Target = Next.getReachableBlock();
+                if (!Target) continue;
+                if (Target == &Graph->getExit()) {
+                    if (!Returning && !Block->hasNoReturnElement()) checkReturn(Body->getEndLoc());
+                    continue;
+                }
+                auto& In = Entries[Target];
+                const bool WasReachable = In.Reachable;
+                const auto OldSize = In.Moved.size();
+                join(In, flow());
+                if (!WasReachable || OldSize != In.Moved.size()) Pending.push_back(Target);
+            }
         }
+    }
+
+    void transferJumpExpression(const Expr* E) {
+        if (const auto* Ref = dyn_cast<DeclRefExpr>(E)) {
+            const Expr* Current = Ref;
+            for (;;) {
+                auto Parents = Ctx.getParents(*Current);
+                if (Parents.empty()) break;
+                if (const auto* Op = Parents[0].get<BinaryOperator>()) {
+                    if (Op->getOpcode() == BO_Assign && Op->getLHS() == Current) return;
+                }
+                if (const auto* Op = Parents[0].get<CXXOperatorCallExpr>()) {
+                    if (Op->getOperator() == OO_Equal && Op->getArg(0) == Current) return;
+                }
+                if (const auto* P = Parents[0].get<ParenExpr>()) Current = P;
+                else if (const auto* C = Parents[0].get<ImplicitCastExpr>()) Current = C;
+                else break;
+            }
+            checkUse(Ref);
+        } else if (const auto* Op = dyn_cast<BinaryOperator>(E)) {
+            if (Op->getOpcode() == BO_Assign) MovedFrom.erase(getDirectVarDecl(Op->getLHS()));
+        } else if (const auto* Op = dyn_cast<CXXOperatorCallExpr>(E)) {
+            if (Op->getOperator() == OO_Equal) MovedFrom.erase(getDirectVarDecl(Op->getArg(0)));
+        } else {
+            const auto* Call = dyn_cast<CallExpr>(E);
+            if ((!Call || !isStdMoveExpression(Call)) && !isRValueCast(E)) return;
+            const auto* V = getMovedVarDecl(E);
+            if (isTrackableMovedObject(V) && !hasSpecifiedMovedFromState(V))
+                MovedFrom[V] = E->getBeginLoc();
+        }
+    }
+
+    void run(const FunctionDecl* FD) {
+        if (auto* Body = FD->getBody()) {
+            if (containsGoto(Body)) return runWithJumps(FD, Body);
+            TraverseStmt(Body);
+            if (Reachable) checkReturn(Body->getEndLoc());
+        }
+    }
+
+    bool VisitDeclRefExpr(DeclRefExpr* E) {
+        checkUse(E);
+        return true;
     }
 
     // ── CallExpr: detect std::move/forward and use-of-moved-from ─────────────
     bool TraverseCallExpr(CallExpr* CE) {
-        // std::tie only binds references. Argument subexpressions can still
-        // execute, but naming a referent is neither a read nor a reset.
-        if (stdTie(CE)) return RecursiveASTVisitor::TraverseCallExpr(CE);
-        if (isStdMoveOrForward(CE)) {
+        if (isStdMoveExpression(CE)) {
             const VarDecl* VD = getMovedVarDecl(CE);
-            if (!onlyBindsReference(CE, Ctx) &&
-                isTrackableMovedObject(VD) &&
+            if (isTrackableMovedObject(VD) &&
                 !hasSpecifiedMovedFromState(VD)) {
                 if (MovedFrom.count(VD) != 0 && CE->getNumArgs() != 0)
                     checkUse(CE->getArg(0));
-                recordMove(VD, CE->getBeginLoc());
+                MovedFrom[VD] = CE->getBeginLoc();
                 // Do NOT recurse into the argument — we don't want to
                 // flag the DeclRefExpr inside the move call as a "use".
                 return true;
             }
         }
 
-        // Check arguments for use of moved-from variables.
-        if (!InMoveArg) {
-            for (unsigned I = 0; I < CE->getNumArgs(); ++I)
-                checkUse(CE->getArg(I));
-        }
+        return traverseCall(CE);
+    }
 
-        return RecursiveASTVisitor::TraverseCallExpr(CE);
+    bool TraverseCXXMemberCallExpr(CXXMemberCallExpr* CE) {
+        return traverseCall(CE);
+    }
+
+    void rememberExceptionalExit(const FunctionDecl* Callee) {
+        if (Exceptions.empty()) return;
+        const auto* Proto = Callee ? Callee->getType()->getAs<FunctionProtoType>() : nullptr;
+        if (!Proto || Proto->hasDependentExceptionSpec() || !Proto->isNothrow())
+            join(Exceptions.back(), flow());
+    }
+
+    bool TraverseCXXConstructExpr(CXXConstructExpr* CE) {
+        // List-initialization evaluates its clauses in declaration order.
+        const bool OK = CE->isListInitialization() ? RecursiveASTVisitor::TraverseCXXConstructExpr(CE)
+            : traverseArguments({CE->getArgs(), CE->getNumArgs()});
+        if (OK) rememberExceptionalExit(CE->getConstructor());
+        return OK;
+    }
+
+    bool TraverseCXXTemporaryObjectExpr(CXXTemporaryObjectExpr* CE) {
+        return TraverseCXXConstructExpr(CE);
+    }
+
+    bool traverseCall(CallExpr* CE) {
+        if (!TraverseStmt(CE->getCallee()) ||
+            !traverseArguments({CE->getArgs(), CE->getNumArgs()})) return false;
+        rememberExceptionalExit(CE->getDirectCallee());
+        return true;
+    }
+
+    // Each argument may be evaluated last. A use within one argument may
+    // see a move from any sibling, while sequencing within each is preserved.
+    bool traverseArguments(ArrayRef<Expr*> Args) {
+        if (Args.empty()) return true;
+        if (Args.size() == 1) return TraverseStmt(*Args.begin());
+        const MoveState Entry = MovedFrom;
+        MoveState Exit = Entry;
+        llvm::SmallVector<MoveState, 4> Generated;
+        for (Expr* Arg : Args) {
+            MovedFrom = Entry;
+            if (!TraverseStmt(Arg)) return false;
+            for (const auto& Item : Entry)
+                if (!MovedFrom.count(Item.first)) Exit.erase(Item.first);
+            auto& Gen = Generated.emplace_back();
+            for (const auto& Item : MovedFrom)
+                if (Entry.lookup(Item.first) != Item.second) Gen.insert(Item);
+        }
+        for (const auto& Gen : Generated) Exit.insert(Gen.begin(), Gen.end());
+
+        unsigned Index = 0;
+        for (Expr* Arg : Args) {
+            MovedFrom = Entry;
+            for (unsigned J = 0; J < Generated.size(); ++J)
+                if (J != Index) MovedFrom.insert(Generated[J].begin(), Generated[J].end());
+            if (MovedFrom.size() != Entry.size() && !TraverseStmt(Arg)) return false;
+            ++Index;
+        }
+        MovedFrom = std::move(Exit);
+        return true;
     }
 
     bool TraverseCXXStaticCastExpr(CXXStaticCastExpr* SC) {
         if (isRValueCast(SC)) {
             const VarDecl* VD = getMovedVarDecl(SC);
-            if (!onlyBindsReference(SC, Ctx) &&
-                isTrackableMovedObject(VD) &&
+            if (isTrackableMovedObject(VD) &&
                 !hasSpecifiedMovedFromState(VD)) {
                 if (MovedFrom.count(VD) != 0)
                     checkUse(SC->getSubExpr());
-                recordMove(VD, SC->getBeginLoc());
+                MovedFrom[VD] = SC->getBeginLoc();
                 return true; // Don't recurse into operand
             }
         }
         return RecursiveASTVisitor::TraverseCXXStaticCastExpr(SC);
     }
 
-    // ── Member calls: check implicit object for moved-from state ─────────────
-    bool TraverseCXXMemberCallExpr(CXXMemberCallExpr* MCE) {
-        if (isStdClearCall(MCE))
-            MovedFrom.erase(getDirectVarDecl(MCE->getImplicitObjectArgument()));
-        else
-            checkUse(MCE->getImplicitObjectArgument());
-        return RecursiveASTVisitor::TraverseCXXMemberCallExpr(MCE);
-    }
-
-    // RecursiveASTVisitor dispatches overloaded operators through this
-    // method rather than TraverseCallExpr.  Check operands explicitly so
-    // stream insertion and other free operators count as uses.
     bool TraverseCXXOperatorCallExpr(CXXOperatorCallExpr* OC) {
         if (OC->getOperator() == OO_Equal && OC->getNumArgs() == 2) {
-            if (const auto* Tied = stdTie(OC->getArg(0))) {
-                checkUse(OC->getArg(1));
-                if (const auto* Source = stdTie(OC->getArg(1)))
-                    for (const Expr* Arg : Source->arguments()) checkUse(Arg);
-                if (!TraverseStmt(OC->getArg(1)) ||
-                    !TraverseStmt(OC->getArg(0))) return false;
-                for (const Expr* Arg : Tied->arguments())
-                    MovedFrom.erase(getDirectVarDecl(Arg));
-                return true;
-            }
             if (const auto* Destination = getDirectVarDecl(OC->getArg(0))) {
                 // In assignment syntax the RHS is evaluated before the LHS.
                 // Its reads see the old state; only completion restores the
                 // destination, including x = transform(std::move(x)).
                 checkUse(OC->getArg(1));
-                if (!TraverseStmt(OC->getArg(1)) ||
-                    !TraverseStmt(OC->getArg(0)) ||
-                    !TraverseStmt(OC->getCallee())) return false;
+                if (!TraverseStmt(OC->getArg(1)) || !TraverseStmt(OC->getCallee())) return false;
                 MovedFrom.erase(Destination);
                 return true;
             }
@@ -428,6 +378,7 @@ public:
 
     bool TraverseReturnStmt(ReturnStmt* S) {
         if (!RecursiveASTVisitor::TraverseReturnStmt(S)) return false;
+        checkReturn(S->getReturnLoc());
         Reachable = false;
         return true;
     }
@@ -459,8 +410,7 @@ public:
         if (!TraverseStmt(S->getTryBlock())) return false;
         auto Normal = flow();
         auto Exceptional = Exceptions.pop_back_val();
-        // Preserve the incoming state for unknown exceptional entries. Full
-        // propagation of implicit exceptions from expressions remains unclaimed.
+        // A handler may also be entered before a tracked move.
         join(Exceptional, Entry);
         for (unsigned I = 0; I < S->getNumHandlers(); ++I) {
             restore(Exceptional);
@@ -493,14 +443,9 @@ public:
             return true;
         }
         const auto Entry = flow();
-        const ForStmt* PreviousLast = ActiveLastIteration;
-        if (const ForStmt* Last = lastIterationGuard(S->getCond())) ActiveLastIteration = Last;
-        filterBoolean(S->getCond(), true);
         if (!TraverseStmt(S->getThen())) return false;
-        ActiveLastIteration = PreviousLast;
         auto Exit = flow();
         restore(Entry);
-        filterBoolean(S->getCond(), false);
         if (!TraverseStmt(S->getElse())) return false;
         join(Exit, flow());
         restore(Exit);
@@ -509,17 +454,11 @@ public:
 
     bool TraverseConditionalOperator(ConditionalOperator* E) {
         if (!TraverseStmt(E->getCond())) return false;
-        auto Branch = [&](Expr* Arm) {
-            if (!onlyBindsReference(E, Ctx)) checkUse(Arm);
-            return TraverseStmt(Arm);
-        };
-        if (auto Constant = E->getCond()->getIntegerConstantExpr(Ctx))
-            return Branch(*Constant != 0 ? E->getTrueExpr() : E->getFalseExpr());
         const auto Entry = flow();
-        if (!Branch(E->getTrueExpr())) return false;
+        if (!TraverseStmt(E->getTrueExpr())) return false;
         auto Exit = flow();
         restore(Entry);
-        if (!Branch(E->getFalseExpr())) return false;
+        if (!TraverseStmt(E->getFalseExpr())) return false;
         join(Exit, flow());
         restore(Exit);
         return true;
@@ -573,62 +512,41 @@ public:
         return true;
     }
 
-    // Keep the existing two-iteration bound, but route continue through the
+    // Iterate until no new moved variable reaches the loop header. Route continue through the
     // increment/condition and break directly to the exit. Range bindings and
     // body-local declarations are recreated each iteration.
     bool traverseLoop(Stmt* Body, Stmt* Condition, Stmt* Increment,
-                      Stmt* ConditionVariable, Stmt* LoopVariable, bool IsDo,
-                      const ForStmt* CurrentLoop = nullptr) {
+                      Stmt* ConditionVariable, Stmt* LoopVariable, bool IsDo) {
         Controls.push_back({true, {}, {}});
         FlowState Exit;
         auto Test = [&]() {
             if (!TraverseStmt(ConditionVariable) || !TraverseStmt(Condition)) return false;
-            const auto* E = dyn_cast_or_null<Expr>(Condition);
-            auto Constant = E ? E->getIntegerConstantExpr(Ctx) : std::nullopt;
-            if (Condition && (!Constant || *Constant == 0)) join(Exit, flow());
-            if (Constant && *Constant == 0) Reachable = false;
+            if (Condition) join(Exit, flow());
             return true;
         };
         if (!IsDo && !Test()) return false;
-        for (unsigned Iteration = 0; Iteration < 2 && Reachable; ++Iteration) {
+        auto Header = flow();
+        while (Reachable) {
             Controls.back().Continues = {};
             if (!TraverseStmt(LoopVariable) || !TraverseStmt(Body)) return false;
             auto Next = flow();
             join(Next, Controls.back().Continues);
             restore(Next);
             if (!Reachable) break;
-            if (CurrentLoop) {
-                // These moved paths reach the loop exit after incrementing
-                // the last index. Retain them at exit, not on the back edge.
-                FlowState Last = flow();
-                Last.Moved.clear();
-                llvm::SmallVector<const VarDecl*, 4> Remove;
-                for (const auto& [VD, Info] : MovedFrom) {
-                    if (Info.LastIteration == CurrentLoop) {
-                        auto Exiting = Info;
-                        Exiting.LastIteration = nullptr;
-                        Last.Moved[VD] = Exiting;
-                        Remove.push_back(VD);
-                    }
-                }
-                if (!Remove.empty()) join(Exit, Last);
-                for (const VarDecl* VD : Remove) MovedFrom.erase(VD);
-            }
             if (!TraverseStmt(Increment) || !Test()) return false;
+            auto OldSize = Header.Moved.size();
+            join(Header, flow());
+            if (Header.Moved.size() == OldSize) break;
+            restore(Header);
         }
         join(Exit, Controls.pop_back_val().Breaks);
-        for (auto& [VD, Info] : Exit.Moved)
-            if (Info.LastIteration == CurrentLoop) Info.LastIteration = nullptr;
         restore(Exit);
         return true;
     }
     bool TraverseForStmt(ForStmt* S) {
         if (!TraverseStmt(S->getInit())) return false;
-        ForLoops.push_back(S);
-        bool Result = traverseLoop(S->getBody(), S->getCond(), S->getInc(),
-                                   S->getConditionVariableDeclStmt(), nullptr, false, S);
-        ForLoops.pop_back();
-        return Result;
+        return traverseLoop(S->getBody(), S->getCond(), S->getInc(),
+                            S->getConditionVariableDeclStmt(), nullptr, false);
     }
     bool TraverseCXXForRangeStmt(CXXForRangeStmt* S) {
         if (!TraverseStmt(S->getInit()) || !TraverseStmt(S->getRangeStmt()) ||
@@ -650,64 +568,40 @@ public:
     // because the previous iteration's distinct object was moved.
     bool VisitVarDecl(VarDecl* VD) {
         MovedFrom.erase(VD);
-        assignBoolean(VD, VD->getInit());
         return true;
     }
 
     bool TraverseBinaryOperator(BinaryOperator* BO) {
+        if (BO->getOpcode() == BO_LAnd || BO->getOpcode() == BO_LOr) {
+            if (!TraverseStmt(BO->getLHS())) return false;
+            auto Exit = flow();
+            if (!TraverseStmt(BO->getRHS())) return false;
+            join(Exit, flow());
+            restore(Exit);
+            return true;
+        }
         if (BO->getOpcode() == BO_Assign) {
             if (const auto* Destination = getDirectVarDecl(BO->getLHS())) {
                 checkUse(BO->getRHS());
-                if (!TraverseStmt(BO->getRHS()) ||
-                    !TraverseStmt(BO->getLHS())) return false;
+                if (!TraverseStmt(BO->getRHS())) return false;
                 MovedFrom.erase(Destination);
-                assignBoolean(Destination, BO->getRHS());
                 return true;
             }
         }
         return RecursiveASTVisitor::TraverseBinaryOperator(BO);
     }
 
-    // Compound assignments retain their existing treatment.
-    bool VisitBinaryOperator(BinaryOperator* BO) {
-        if (BO->isCompoundAssignmentOp()) {
-            const auto* DRE = dyn_cast<DeclRefExpr>(
-                BO->getLHS()->IgnoreParenCasts());
-            if (DRE)
-                if (const auto* VD = dyn_cast<VarDecl>(DRE->getDecl()))
-                    MovedFrom.erase(VD);
-        }
-        return true;
-    }
-
-    // ── CXXConstructExpr: detect move construction AND check args for uses ────
-    bool TraverseCXXConstructExpr(CXXConstructExpr* CE) {
-        if (CE->getConstructor()->isMoveConstructor() && CE->getNumArgs() >= 1) {
-            const Expr* Arg = CE->getArg(0)->IgnoreParenImpCasts();
-            // Direct variable bound to move ctor (e.g. T(rval_var)):
-            if (const auto* DRE = dyn_cast<DeclRefExpr>(Arg)) {
-                if (const auto* VD = dyn_cast<VarDecl>(DRE->getDecl())) {
-                    if (isTrackableMovedObject(VD) &&
-                        !hasSpecifiedMovedFromState(VD)) {
-                        recordMove(VD, CE->getBeginLoc());
-                        return true;
-                    }
-                }
-            }
-            // Argument is std::move(var) or static_cast<T&&>(var) — the
-            // move will be detected when the child CallExpr/CastExpr is
-            // traversed below.  Fall through to normal recursion.
-        }
-
-        // Check ALL constructor arguments for use of moved-from variables.
-        // This catches e.g. copy-construction from a moved-from object.
-        for (unsigned I = 0; I < CE->getNumArgs(); ++I)
-            checkUse(CE->getArg(I));
-
-        return RecursiveASTVisitor::TraverseCXXConstructExpr(CE);
-    }
-
 private:
+    void checkReturn(SourceLocation Exit) {
+        for (const auto& [VD, Move] : MovedFrom) {
+            if (!isa<ParmVarDecl>(VD) || !VD->getType()->isLValueReferenceType()) continue;
+            if (!ReportedExits.insert({Exit.getRawEncoding(), VD}).second) continue;
+            Check.diag(Exit, "reference parameter %0 is in a potentially moved-from state on return") << VD;
+            Check.diag(Move, "move occurred here", DiagnosticIDs::Note);
+        }
+    }
+    llvm::DenseSet<std::pair<unsigned, const VarDecl*>> ReportedExits;
+
     // Check if E refers to a moved-from variable and report a violation.
     void checkUse(const Expr* E) {
         if (!E) return;
@@ -728,7 +622,7 @@ private:
                    "%0 used while in a potentially moved-from state "
                    "(moved from here)")
             << VD;
-        Check.diag(It->second.Location, "move occurred here",
+        Check.diag(It->second, "move occurred here",
                    DiagnosticIDs::Note);
     }
 

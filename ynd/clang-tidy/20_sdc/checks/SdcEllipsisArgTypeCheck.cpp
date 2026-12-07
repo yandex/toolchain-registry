@@ -56,9 +56,8 @@ static const char* inappropriateReason(QualType T) {
     if (RD->isPolymorphic())
         return "virtual member functions";
 
-    if (!RD->hasTrivialCopyConstructor() || !RD->hasTrivialMoveConstructor() ||
-        !RD->hasTrivialCopyAssignment()  || !RD->hasTrivialMoveAssignment())
-        return "non-trivial copy or move operations";
+    if (RD->hasNonTrivialCopyConstructor() || RD->hasNonTrivialMoveConstructor())
+        return "non-trivial copy or move constructor";
 
     if (!RD->hasTrivialDestructor())
         return "non-trivial destructor";

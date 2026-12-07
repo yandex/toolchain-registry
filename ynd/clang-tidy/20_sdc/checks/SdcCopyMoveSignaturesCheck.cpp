@@ -12,7 +12,7 @@ void SdcCopyMoveSignaturesCheck::check(const MatchFinder::MatchResult &Result) {
     auto &C = *Result.Context;
     const auto *M = Result.Nodes.getNodeAs<CXXMethodDecl>("method");
     const auto *Ctor = dyn_cast_or_null<CXXConstructorDecl>(M);
-    if (!M || !M->isUserProvided() ||
+    if (!M || M->isDeleted() ||
         !((Ctor && Ctor->isCopyOrMoveConstructor()) ||
           M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator())) return;
     const auto L = M->getBeginLoc();

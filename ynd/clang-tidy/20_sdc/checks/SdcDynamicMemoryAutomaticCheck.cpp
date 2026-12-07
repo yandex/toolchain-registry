@@ -14,6 +14,7 @@ namespace clang {
             static const StringRef ProhibitedMallocFamily[] = {
                 "::malloc", "::calloc", "::realloc", "::aligned_alloc", "::free",
                 "::std::malloc", "::std::calloc", "::std::realloc",
+                "::std::get_temporary_buffer", "::std::return_temporary_buffer",
                 "::std::aligned_alloc", "::std::free",
             };
 

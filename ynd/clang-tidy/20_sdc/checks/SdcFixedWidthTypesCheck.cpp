@@ -33,6 +33,8 @@ void SdcFixedWidthTypesCheck::check(const MatchFinder::MatchResult &Result) {
         if (N.get<TypedefNameDecl>()) { Bad = false; break; }
         if (const auto *P = N.get<ParmVarDecl>()) {
             const auto *F = dyn_cast<FunctionDecl>(P->getDeclContext());
+            if (F && F->getDeclName().getNameKind() == DeclarationName::CXXLiteralOperatorName)
+                return;
             if (F && K == BuiltinType::Int && P->getType()->isSpecificBuiltinType(BuiltinType::Int) &&
                 (F->isMain() || ((F->getOverloadedOperator() == OO_PlusPlus ||
                                 F->getOverloadedOperator() == OO_MinusMinus) &&

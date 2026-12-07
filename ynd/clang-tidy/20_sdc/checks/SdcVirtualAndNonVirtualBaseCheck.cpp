@@ -49,36 +49,6 @@ void collectBaseKinds(const CXXRecordDecl* Record,
     }
 }
 
-// A base is accessible to a member of Root when at least one path to it has no
-// private derivation below Root. Root's own direct private base is accessible
-// to Root's members, so the first edge intentionally does not block the path.
-void collectAccessibleBases(const CXXRecordDecl* Record, unsigned Depth,
-                            bool PathAccessible,
-                            llvm::DenseSet<const CXXRecordDecl*>& Accessible,
-                            llvm::DenseSet<const CXXRecordDecl*>& RecursionPath) {
-    if (!Record || !RecursionPath.insert(Record).second) {
-        return;
-    }
-
-    for (const CXXBaseSpecifier& Specifier : Record->bases()) {
-        const CXXRecordDecl* Base = definedRecord(Specifier.getType());
-        if (!Base) {
-            continue;
-        }
-
-        const bool EdgeAccessible =
-            Depth == 0 || Specifier.getAccessSpecifier() != AS_private;
-        const bool BaseAccessible = PathAccessible && EdgeAccessible;
-        if (BaseAccessible) {
-            Accessible.insert(Base->getCanonicalDecl());
-        }
-        collectAccessibleBases(Base, Depth + 1, BaseAccessible, Accessible,
-                               RecursionPath);
-    }
-
-    RecursionPath.erase(Record);
-}
-
 } // namespace
 
 SdcVirtualAndNonVirtualBaseCheck::SdcVirtualAndNonVirtualBaseCheck(
@@ -105,14 +75,10 @@ void SdcVirtualAndNonVirtualBaseCheck::check(
     llvm::DenseSet<const CXXRecordDecl*> Visited;
     collectBaseKinds(Record, Kinds, Visited);
 
-    llvm::DenseSet<const CXXRecordDecl*> Accessible;
-    llvm::DenseSet<const CXXRecordDecl*> RecursionPath;
-    collectAccessibleBases(Record, 0, true, Accessible, RecursionPath);
-
     for (const auto& Entry : Kinds) {
         const CXXRecordDecl* Base = Entry.first;
         const BaseKinds& Kind = Entry.second;
-        if (!Kind.Virtual || !Kind.NonVirtual || !Accessible.contains(Base)) {
+        if (!Kind.Virtual || !Kind.NonVirtual) {
             continue;
         }
 
@@ -120,7 +86,7 @@ void SdcVirtualAndNonVirtualBaseCheck::check(
                  *Record, Record->getLocation(), *Result.Context)) {
             (void)Instance;
             diag(Record->getLocation(),
-                 "class '%0' has accessible base class '%1' through both virtual "
+                 "class '%0' has base class '%1' through both virtual "
                  "and non-virtual derivations")
                 << Record->getName() << Base->getName();
         }

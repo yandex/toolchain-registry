@@ -25,14 +25,31 @@ namespace clang {
                            !isCopyOrMoveAssignment(Method) && !Method->getDeclName().isEmpty();
                 }
 
+                bool isPublicCrtpBase(const CXXBaseSpecifier& Base, const CXXRecordDecl* Derived) {
+                    const auto* Spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                        Base.getType()->getAsCXXRecordDecl());
+                    if (!Spec || Base.getAccessSpecifier() != AS_public) return false;
+                    const auto IsDerivedType = [&](const TemplateArgument& Arg) {
+                        return Arg.getKind() == TemplateArgument::Type &&
+                            Derived->getASTContext().hasSameType(Arg.getAsType(),
+                                Derived->getASTContext().getRecordType(Derived));
+                    };
+                    for (const auto& Arg : Spec->getTemplateArgs().asArray()) {
+                        if (IsDerivedType(Arg) || (Arg.getKind() == TemplateArgument::Pack &&
+                            llvm::any_of(Arg.pack_elements(), IsDerivedType))) return true;
+                    }
+                    return false;
+                }
+
                 void collectBaseFunctions(const CXXRecordDecl* Record,
-                                          SmallVectorImpl<const CXXMethodDecl*>& Functions) {
+                                          SmallVectorImpl<const CXXMethodDecl*>& Functions,
+                                          const CXXRecordDecl* Derived) {
                     if (!Record || !Record->hasDefinition()) {
                         return;
                     }
 
                     for (const CXXBaseSpecifier& Base : Record->bases()) {
-                        if (Base.getAccessSpecifier() == AS_private) {
+                        if (Base.getAccessSpecifier() == AS_private || isPublicCrtpBase(Base, Derived)) {
                             continue;
                         }
 
@@ -43,7 +60,7 @@ namespace clang {
                         }
 
                         BaseRecord = BaseRecord->getDefinition();
-                        collectBaseFunctions(BaseRecord, Functions);
+                        collectBaseFunctions(BaseRecord, Functions, Derived);
                         for (const Decl* Declaration : BaseRecord->decls()) {
                             if (const auto* Method = dyn_cast<CXXMethodDecl>(Declaration)) {
                                 if (isRelevantBaseFunction(Method)) {
@@ -171,7 +188,7 @@ namespace clang {
                 }
 
                 SmallVector<const CXXMethodDecl*, 16> BaseFunctions;
-                collectBaseFunctions(Record, BaseFunctions);
+                collectBaseFunctions(Record, BaseFunctions, Record);
                 if (BaseFunctions.empty()) {
                     return;
                 }

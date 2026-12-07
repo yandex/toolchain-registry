@@ -191,16 +191,13 @@ void SdcSwitchStructureCheck::check(
 
     ASTContext& Ctx = *Result.Context;
 
-    // ── Body shall be a compound statement ───────────────────────────────
-    const auto* Body = dyn_cast_or_null<CompoundStmt>(SS->getBody());
-    if (!Body) {
-        diag(SS->getSwitchLoc(),
-             "switch body shall be a compound statement");
-        return;
+    // The braces-around-statements check diagnoses a non-compound body.
+    llvm::SmallVector<const Stmt*, 16> Children;
+    if (const auto* Body = dyn_cast<CompoundStmt>(SS->getBody())) {
+        Children.append(Body->body_begin(), Body->body_end());
+    } else {
+        Children.push_back(SS->getBody());
     }
-
-    llvm::SmallVector<const Stmt*, 16> Children(
-        Body->body_begin(), Body->body_end());
 
     if (Children.empty()) {
         diag(SS->getSwitchLoc(),

@@ -26,7 +26,7 @@ void SdcGlobalNamespaceCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
         if (!NS->isInline()) return;
     }
-    if (F && (F->isMain() || F->isExternC() ||
+    if (F && (F->isMain() || F->isMSVCRTEntryPoint() || F->isExternC() ||
         F->getOverloadedOperator() == OO_New || F->getOverloadedOperator() == OO_Array_New ||
         F->getOverloadedOperator() == OO_Delete || F->getOverloadedOperator() == OO_Array_Delete)) return;
     if (V && V->isExternC()) return;

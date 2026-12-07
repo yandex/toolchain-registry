@@ -124,33 +124,6 @@ namespace clang {
                     return T->isPointerType() || T->isMemberPointerType();
                 }
 
-                // True if RD or one of its bases declares an explicit
-                // `operator bool()`.
-                bool hasExplicitOperatorBool(const CXXRecordDecl* RD) {
-                    if (!RD) return false;
-                    RD = RD->getDefinition();
-                    if (!RD) return false;
-                    for (auto It = RD->conversion_begin(),
-                              End = RD->conversion_end();
-                         It != End; ++It) {
-                        const auto* CD =
-                            dyn_cast<CXXConversionDecl>(It.getDecl());
-                        if (CD &&
-                            CD->getConversionType()->isBooleanType() &&
-                            CD->isExplicit()) {
-                            return true;
-                        }
-                    }
-                    // Inherited explicit operator bool.
-                    for (const auto& Base : RD->bases()) {
-                        if (const auto* BR =
-                                Base.getType()->getAsCXXRecordDecl()) {
-                            if (hasExplicitOperatorBool(BR)) return true;
-                        }
-                    }
-                    return false;
-                }
-
             } // namespace
 
             SdcNoBoolConversionCheck::SdcNoBoolConversionCheck(
@@ -189,8 +162,12 @@ namespace clang {
                         ? dyn_cast_or_null<CXXConversionDecl>(Call->getMethodDecl())
                         : nullptr;
                     if (Conv && Conv->getConversionType()->isBooleanType()) {
-                        if (Conv->isExplicit()) {
-                            return; // explicit operator bool is permitted
+                        auto Parents = Ctx.getParents(*CE);
+                        if (inContextualBoolContext(CE, Ctx) ||
+                            isa<CXXStaticCastExpr>(CE) ||
+                            (!Parents.empty() && Parents[0].get<CXXStaticCastExpr>() &&
+                             Parents[0].get<CXXStaticCastExpr>()->getType()->isBooleanType())) {
+                            return;
                         }
 
                         QualType ObjTy;
@@ -198,8 +175,7 @@ namespace clang {
                             ObjTy = Obj->getType();
                         }
                         diag(CE->getExprLoc(),
-                             "conversion from %0 to 'bool' using non-explicit "
-                             "operator bool is not allowed")
+                             "conversion from %0 to 'bool' using operator bool is not allowed in this context")
                             << (ObjTy.isNull() ? Conv->getThisType() : ObjTy);
                         return;
                     }
@@ -229,6 +205,28 @@ namespace clang {
                     if (CE->getCastKind() == CK_ConstructorConversion) {
                         return; // explicit conversion to class with bool ctor
                     }
+                    // In aggregate initialization the semantic InitListExpr
+                    // contains the initializer for each base followed by its fields.
+                    for (const auto& Parent : Ctx.getParents(*CE)) {
+                        const auto* Init = Parent.get<InitListExpr>();
+                        if (!Init) continue;
+                        const auto* Record = Init->getType()->getAsCXXRecordDecl();
+                        if (!Record) continue;
+                        if (Record->isUnion()) {
+                            const FieldDecl* Field = Init->getInitializedFieldInUnion();
+                            if (Field && Field->isBitField() && !Field->getBitWidth()->isValueDependent() &&
+                                    Field->getBitWidthValue() == 1) return;
+                        } else {
+                            unsigned Index = Record->getNumBases();
+                            for (const FieldDecl* Field : Record->fields()) {
+                                if (Field->isUnnamedBitField()) continue;
+                                if (Index < Init->getNumInits() && Init->getInit(Index) == CE &&
+                                    Field->isBitField() && !Field->getBitWidth()->isValueDependent() &&
+                                    Field->getBitWidthValue() == 1) return;
+                                ++Index;
+                            }
+                        }
+                    }
                     if (const BinaryOperator* BO =
                             enclosingAssignment(CE, Ctx)) {
                         if (assignTargetIsOneBitBitField(BO, Ctx)) {
@@ -253,8 +251,9 @@ namespace clang {
                                                 ->IgnoreImpCasts()
                                                 ->getType()
                                                 .getCanonicalType();
-                                if (L->isBooleanType() &&
-                                    R->isBooleanType()) {
+                                if ((L->isBooleanType() && (R->isBooleanType() ||
+                                    isOneBitBitField(BO->getRHS(), Ctx))) ||
+                                    (R->isBooleanType() && isOneBitBitField(BO->getLHS(), Ctx))) {
                                     return;
                                 }
                             }
@@ -282,19 +281,6 @@ namespace clang {
                 // `while (T v = ...)` declarator.
                 if (isWhileCondVarConversion(CE, Ctx)) {
                     return;
-                }
-
-                // Class with explicit operator bool: the conversion is
-                // performed by a CXXMemberCallExpr returning bool, so the
-                // cast we see has type bool both above and below and is
-                // already skipped by the SrcTy == DstTy guard. We add a
-                // belt-and-braces guard here for code patterns where the
-                // class type still appears as the cast source (e.g. trivial
-                // wrappers); the AST shape may vary across clang versions.
-                if (const auto* RD = SrcTy->getAsCXXRecordDecl()) {
-                    if (hasExplicitOperatorBool(RD) && Contextual) {
-                        return;
-                    }
                 }
 
                 diag(CE->getExprLoc(),

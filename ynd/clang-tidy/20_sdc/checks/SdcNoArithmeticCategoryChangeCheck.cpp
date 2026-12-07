@@ -190,6 +190,13 @@ namespace clang {
                     // Pointer arithmetic is explicitly outside this rule.
                     if (BO->getType()->isPointerType()) return;
 
+                    // TC1 exception 3 applies to the operand types before promotion.
+                    if (BO->isComparisonOp() && Ctx.hasSameUnqualifiedType(
+                            BO->getLHS()->IgnoreImpCasts()->getType(),
+                            BO->getRHS()->IgnoreImpCasts()->getType())) {
+                        return;
+                    }
+
                     // CompoundAssignOperator does not expose the usual
                     // arithmetic conversions as ImplicitCastExpr nodes on
                     // both operands.  Clang records their effective types
