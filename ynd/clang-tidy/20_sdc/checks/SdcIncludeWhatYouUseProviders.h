@@ -7,12 +7,57 @@ namespace clang::tidy::sdc::include_what_you_use {
     struct HeaderExport {
         llvm::StringLiteral Header;
         llvm::StringLiteral Facade;
+        bool SinceCxx20 = false;
     };
 
-    // Whole-header contracts required by C++ [cinttypes.syn] and C 7.8.
+    // C++ [res.on.headers] requires the exports shown in each header synopsis.
+    // The C integer header contract is in C 7.8.
     inline constexpr HeaderExport HeaderExports[] = {
         {"<cstdint>", "<cinttypes>"},
         {"<stdint.h>", "<inttypes.h>"},
+        {"<string>", "<bitset>"},
+        {"<iosfwd>", "<bitset>"},
+        {"<initializer_list>", "<algorithm>"},
+        {"<initializer_list>", "<array>"},
+        {"<initializer_list>", "<deque>"},
+        {"<initializer_list>", "<forward_list>"},
+        {"<initializer_list>", "<list>"},
+        {"<initializer_list>", "<map>"},
+        {"<initializer_list>", "<queue>"},
+        {"<initializer_list>", "<set>"},
+        {"<initializer_list>", "<stack>"},
+        {"<initializer_list>", "<string>"},
+        {"<initializer_list>", "<unordered_map>"},
+        {"<initializer_list>", "<unordered_set>"},
+        {"<initializer_list>", "<utility>"},
+        {"<initializer_list>", "<valarray>"},
+        {"<initializer_list>", "<vector>"},
+        {"<compare>", "<array>", true},
+        {"<compare>", "<chrono>", true},
+        {"<compare>", "<deque>", true},
+        {"<compare>", "<filesystem>", true},
+        {"<compare>", "<forward_list>", true},
+        {"<compare>", "<list>", true},
+        {"<compare>", "<map>", true},
+        {"<compare>", "<memory>", true},
+        {"<compare>", "<optional>", true},
+        {"<compare>", "<queue>", true},
+        {"<compare>", "<ranges>", true},
+        {"<compare>", "<set>", true},
+        {"<compare>", "<stack>", true},
+        {"<compare>", "<string>", true},
+        {"<compare>", "<string_view>", true},
+        {"<compare>", "<system_error>", true},
+        {"<compare>", "<thread>", true},
+        {"<compare>", "<tuple>", true},
+        {"<compare>", "<unordered_map>", true},
+        {"<compare>", "<unordered_set>", true},
+        {"<compare>", "<utility>", true},
+        {"<compare>", "<variant>", true},
+        {"<compare>", "<vector>", true},
+        {"<initializer_list>", "<ranges>", true},
+        {"<initializer_list>", "<thread>", true},
+        {"<iterator>", "<ranges>", true},
     };
 
     struct SymbolProvider {

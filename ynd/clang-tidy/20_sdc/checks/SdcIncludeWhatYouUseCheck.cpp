@@ -1,6 +1,7 @@
 #include "SdcIncludeWhatYouUseCheck.h"
 #include "SdcIncludeWhatYouUseProviders.h"
 
+#include "clang/AST/Attr.h"
 #include "clang/AST/ComparisonCategories.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/FileEntry.h"
@@ -570,6 +571,8 @@ namespace clang::tidy::sdc {
             }
 
         public:
+            llvm::SmallVector<SourceLocation, 4> RegistrationDefinitions;
+
             ReferenceVisitor(ASTContext& Context, llvm::SmallVectorImpl<Mention>& References,
                              InstantiationDependencies& Dependencies)
                 : Context(Context)
@@ -872,6 +875,10 @@ namespace clang::tidy::sdc {
             }
 
             bool VisitFunctionDecl(FunctionDecl* Decl) {
+                if ((Decl->hasAttr<ConstructorAttr>() || Decl->hasAttr<DestructorAttr>()) &&
+                    Decl->isThisDeclarationADefinition()) {
+                    RegistrationDefinitions.push_back(SM.getExpansionLoc(Decl->getLocation()));
+                }
                 if (!Decl->isDefaulted() || Decl->getOverloadedOperator() != OO_Spaceship) {
                     return true;
                 }
@@ -943,6 +950,8 @@ namespace clang::tidy::sdc {
         llvm::SmallVector<Include, 64> Includes;
         Graph DirectIncludes;
         Graph Exporters;
+        llvm::SmallVector<std::pair<File, std::string>, 4> PrivateExports;
+        llvm::StringMap<llvm::SmallVector<const Include*, 4>> IncludesByFilename;
         llvm::DenseMap<FileID, unsigned> ExportBlocks;
         Graph UsedIncludes;
         llvm::SmallPtrSet<File, 32> DiagnosticEffectHeaders;
@@ -995,29 +1004,43 @@ namespace clang::tidy::sdc {
             return false;
         }
 
-        bool HandleComment(Preprocessor &, SourceRange Range) override {
-          StringRef Text = Lexer::getSourceText(
-              CharSourceRange::getCharRange(Range), *SM, PP->getLangOpts());
-          if (Text.consume_front("//")) {
-            Text = Text.trim();
-          } else if (Text.consume_front("/*") && Text.consume_back("*/")) {
-            Text = Text.trim();
-          } else {
-            return false;
-          }
-          // An export block belongs to one physical inclusion. A block in a
-          // parent cannot export a child's dependencies or leak into siblings.
-          auto FID = SM->getFileID(Range.getBegin());
-          if (Text == "IWYU pragma: begin_exports") {
-            ++ExportBlocks[FID];
-            ManualIncludePlacement.insert(fileAt(Range.getBegin()));
-          } else if (Text == "IWYU pragma: end_exports") {
-            auto Found = ExportBlocks.find(FID);
-            if (Found != ExportBlocks.end() && --Found->second == 0) {
-              ExportBlocks.erase(Found);
+        bool HandleComment(Preprocessor&, SourceRange Range) override {
+            StringRef Text = Lexer::getSourceText(CharSourceRange::getCharRange(Range), *SM, PP->getLangOpts());
+            if (Text.consume_front("//")) {
+                Text = Text.trim();
+            } else if (Text.consume_front("/*") && Text.consume_back("*/")) {
+                Text = Text.trim();
+            } else {
+                return false;
             }
-          }
-          return false;
+            // An export block belongs to one physical inclusion. A block in a
+            // parent cannot export a child's dependencies or leak into siblings.
+            auto FID = SM->getFileID(Range.getBegin());
+            if (Text == "IWYU pragma: begin_exports") {
+                ++ExportBlocks[FID];
+                ManualIncludePlacement.insert(fileAt(Range.getBegin()));
+            } else if (Text == "IWYU pragma: end_exports") {
+                auto Found = ExportBlocks.find(FID);
+                if (Found != ExportBlocks.end() && --Found->second == 0) {
+                    ExportBlocks.erase(Found);
+                }
+            } else if (Text.consume_front("IWYU pragma: private,")) {
+                Text = Text.ltrim();
+                if (!Text.consume_front("include") || Text.empty() || !llvm::isSpace(Text.front())) {
+                    return false;
+                }
+                Text = Text.trim();
+                if (Text.empty() || (Text.front() != '<' && Text.front() != '"')) {
+                    return false;
+                }
+                char End = Text.front() == '<' ? '>' : '"';
+                if (Text.size() > 2 && Text.find(End, 1) == Text.size() - 1) {
+                    if (File Private = fileAt(Range.getBegin())) {
+                        PrivateExports.emplace_back(Private, Text.str());
+                    }
+                }
+            }
+            return false;
         }
 
         class IncludeRecorder: public PPCallbacks {
@@ -1193,7 +1216,7 @@ namespace clang::tidy::sdc {
                     State.hasPragma(Range, "IWYU pragma: export");
                 bool Keep = Export || State.hasPragma(Range, "IWYU pragma: keep");
                 State.Includes.push_back(
-                    {Included, Spelling.str(), Header->getName().str(), Parent, HashLoc, Range, Keep});
+                    {Included, Spelling.str(), normalizePath(Header->getName()), Parent, HashLoc, Range, Keep});
                 addUnique(State.DirectIncludes[Parent], Included);
                 if (Angled) {
                     addUnique(State.PublicHeaders[normalizePath(Spelling)], Included);
@@ -1308,16 +1331,38 @@ namespace clang::tidy::sdc {
             }
         }
 
-        Files resolveConfigHeader(StringRef Name, StringRef Option = "Facades") {
-            auto Normalized = normalizePath(Name);
-            Files Result;
+        // Build the index once after preprocessing, when Include addresses are stable.
+        // A spelling and its physical file can have different names (e.g. a symlink).
+        void indexIncludes() {
             for (const auto& Include : Includes) {
-                const auto Physical = normalizePath(Include.Path);
-                if (normalizePath(Include.Spelling) == Normalized || Physical == Normalized ||
-                    StringRef(Physical).ends_with("/" + Normalized)) {
-                    addUnique(Result, Include.Header);
+                StringRef Physical = llvm::sys::path::filename(Include.Path);
+                StringRef Spelling = llvm::sys::path::filename(Include.Spelling);
+                IncludesByFilename[Physical].push_back(&Include);
+                if (Physical != Spelling) {
+                    IncludesByFilename[Spelling].push_back(&Include);
                 }
             }
+        }
+
+        Files matchingHeaders(StringRef Name) const {
+            auto Normalized = normalizePath(Name);
+            auto Found = IncludesByFilename.find(llvm::sys::path::filename(Normalized));
+            Files Result;
+            if (Found == IncludesByFilename.end()) {
+                return Result;
+            }
+            const auto Suffix = "/" + Normalized;
+            for (const auto* Include : Found->second) {
+                if (Include->Path == Normalized || StringRef(Include->Path).ends_with(Suffix) ||
+                    normalizePath(Include->Spelling) == Normalized) {
+                    addUnique(Result, Include->Header);
+                }
+            }
+            return Result;
+        }
+
+        Files resolveConfigHeader(StringRef Name, StringRef Option = "Facades") {
+            auto Result = matchingHeaders(Name);
             if (Result.size() > 1) {
                 Check.diag("ambiguous header '%0' in %1 configuration; use a more specific path",
                            DiagnosticIDs::Error)
@@ -1345,6 +1390,31 @@ namespace clang::tidy::sdc {
             return true;
         }
 
+        void addFacade(File Facade, File Target) {
+            addUnique(Exporters[Target], Facade);
+            if (CheckUnusedIncludes) {
+                // The include path implements the facade's public API, even in
+                // a translation unit that never references an exported name.
+                markUsed(Facade, Target);
+            }
+        }
+
+        void configurePrivateExports() {
+            // A private header can be seen before its public wrapper. Resolve
+            // against the complete graph and ignore absent or ambiguous wrappers.
+            for (const auto& [Private, Name] : PrivateExports) {
+                Files Wrappers;
+                for (File Header : matchingHeaders(Name)) {
+                    if (Header != Private && includedFiles(Header).contains(Private)) {
+                        Wrappers.push_back(Header);
+                    }
+                }
+                if (Wrappers.size() == 1) {
+                    addFacade(Wrappers.front(), Private);
+                }
+            }
+        }
+
         void configureFacades() {
             FacadeMap Config;
             if (!readConfig(Facades, "Facades", Config)) {
@@ -1369,11 +1439,7 @@ namespace clang::tidy::sdc {
                         InvalidConfiguration = true;
                         continue;
                     }
-                    addUnique(Exporters[TargetFiles.front()], Facade);
-                    if (CheckUnusedIncludes) {
-                        // The configured export is part of the facade's public API.
-                        markUsed(Facade, TargetFiles.front());
-                    }
+                    addFacade(Facade, TargetFiles.front());
                 }
             }
         }
@@ -1448,7 +1514,8 @@ namespace clang::tidy::sdc {
             for (size_t Index = 0; Index < Headers.size(); ++Index) {
                 StringRef Current = Headers[Index];
                 for (const auto& Export : include_what_you_use::HeaderExports) {
-                    if (Current == Export.Header && !llvm::is_contained(Headers, Export.Facade)) {
+                    if (Current == Export.Header && (!Export.SinceCxx20 || PP->getLangOpts().CPlusPlus20) &&
+                        !llvm::is_contained(Headers, Export.Facade)) {
                         Headers.push_back(Export.Facade);
                     }
                 }
@@ -1972,6 +2039,8 @@ namespace clang::tidy::sdc {
             if (!Context || Context->getDiagnostics().hasErrorOccurred()) {
                 return;
             }
+            indexIncludes();
+            configurePrivateExports();
             configureFacades();
             configureSymbolProviders();
             if (InvalidConfiguration) {
@@ -1995,7 +2064,18 @@ namespace clang::tidy::sdc {
                 // semantic references without adding any missing-type obligations.
                 llvm::SmallVector<Mention, 64> References(Mentions.begin(), Mentions.end());
                 InstantiationDependencies Dependencies;
-                ReferenceVisitor(*Context, References, Dependencies).TraverseDecl(Context->getTranslationUnitDecl());
+                ReferenceVisitor Visitor(*Context, References, Dependencies);
+                Visitor.TraverseDecl(Context->getTranslationUnitDecl());
+                // Constructor and destructor hooks run without a caller. Retain
+                // the actual inclusion chain that contributed each definition.
+                for (auto Location : Visitor.RegistrationDefinitions) {
+                    while (File Header = fileAt(Location)) {
+                        Location = SM->getIncludeLoc(SM->getFileID(Location));
+                        if (File Parent = fileAt(Location)) {
+                            addUnique(UsedIncludes[Parent], Header);
+                        }
+                    }
+                }
                 diagnoseUnused(References, Dependencies);
             }
         }
