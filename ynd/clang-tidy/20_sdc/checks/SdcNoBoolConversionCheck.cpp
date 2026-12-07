@@ -52,20 +52,28 @@ namespace clang {
                 // ||, !).
                 bool inContextualBoolContext(const CastExpr* CE,
                                              ASTContext& Ctx) {
-                    DynTypedNode N = DynTypedNode::create(*CE);
-                    auto Parents = Ctx.getParents(N);
+                    const Expr* Operand = CE;
+                    auto Parents = Ctx.getParents(*Operand);
+                    // A condition that creates a temporary can have a cleanup
+                    // wrapper between the conversion and the controlling statement.
+                    while (!Parents.empty()) {
+                        const auto* Wrapper = Parents[0].get<ExprWithCleanups>();
+                        if (!Wrapper) break;
+                        Operand = Wrapper;
+                        Parents = Ctx.getParents(*Operand);
+                    }
                     if (Parents.empty()) return false;
                     const DynTypedNode& P = Parents[0];
                     if (const auto* If = P.get<IfStmt>())
-                        return If->getCond() == CE;
+                        return If->getCond() == Operand;
                     if (const auto* W = P.get<WhileStmt>())
-                        return W->getCond() == CE;
+                        return W->getCond() == Operand;
                     if (const auto* D = P.get<DoStmt>())
-                        return D->getCond() == CE;
+                        return D->getCond() == Operand;
                     if (const auto* F = P.get<ForStmt>())
-                        return F->getCond() == CE;
+                        return F->getCond() == Operand;
                     if (const auto* CO = P.get<ConditionalOperator>())
-                        return CO->getCond() == CE;
+                        return CO->getCond() == Operand;
                     if (const auto* BO = P.get<BinaryOperator>())
                         return BO->isLogicalOp();
                     if (const auto* UO = P.get<UnaryOperator>())
