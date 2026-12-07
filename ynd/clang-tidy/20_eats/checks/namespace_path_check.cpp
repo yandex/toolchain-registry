@@ -26,13 +26,31 @@ namespace clang::tidy::eats {
             return false;
         }
 
-        bool containsOnlyTypeForwardDeclarations(const NamespaceDecl& declaration) {
+        // An explicit specialization or instantiation must be declared in the namespace of its template,
+        // e.g. std::hash or storages::postgres::io::CppToUserPg, so the file path cannot decide it.
+        bool isSpecialization(const Decl& declaration) {
+            if (const auto* record_ptr = dyn_cast<ClassTemplateSpecializationDecl>(&declaration)) {
+                return isTemplateExplicitInstantiationOrSpecialization(record_ptr->getSpecializationKind());
+            }
+            if (const auto* variable_ptr = dyn_cast<VarTemplateSpecializationDecl>(&declaration)) {
+                return isTemplateExplicitInstantiationOrSpecialization(variable_ptr->getSpecializationKind());
+            }
+            if (const auto* function_ptr = dyn_cast<FunctionDecl>(&declaration)) {
+                return isTemplateExplicitInstantiationOrSpecialization(function_ptr->getTemplateSpecializationKind());
+            }
+            return false;
+        }
+
+        // Forward declarations of external types and specializations of external templates declare nothing new,
+        // so a namespace holding only them may differ from the path.
+        bool containsOnlyExternalDeclarations(const NamespaceDecl& declaration) {
             for (const auto* child_ptr : declaration.decls()) {
                 if (const auto* namespace_ptr = dyn_cast<NamespaceDecl>(child_ptr)) {
-                    if (!containsOnlyTypeForwardDeclarations(*namespace_ptr)) {
+                    if (!containsOnlyExternalDeclarations(*namespace_ptr)) {
                         return false;
                     }
-                } else if (!isa<EmptyDecl>(child_ptr) && !isTypeForwardDeclaration(*child_ptr)) {
+                } else if (!isa<EmptyDecl>(child_ptr) && !isTypeForwardDeclaration(*child_ptr) &&
+                           !isSpecialization(*child_ptr)) {
                     return false;
                 }
             }
@@ -44,8 +62,10 @@ namespace clang::tidy::eats {
     void NamespacePathCheck::registerMatchers(ast_matchers::MatchFinder* finder_ptr) {
         using namespace ast_matchers;
         finder_ptr->addMatcher(namespaceDecl(unless(isAnonymous())).bind("namespace"), this);
-        finder_ptr->addMatcher(namedDecl(anyOf(functionDecl(unless(isMain())), varDecl(), cxxRecordDecl(), enumDecl(),
-                                               typedefNameDecl(), conceptDecl()),
+        // A parameter of a function type, as in std::function<void(int value)>, belongs to no function, so clang
+        // keeps the translation unit as its context even inside a namespace.
+        finder_ptr->addMatcher(namedDecl(anyOf(functionDecl(unless(isMain())), varDecl(unless(parmVarDecl())),
+                                               cxxRecordDecl(), enumDecl(), typedefNameDecl(), conceptDecl()),
                                          hasDeclContext(translationUnitDecl()), unless(isImplicit()))
                                    .bind("global"), this);
     }
@@ -62,7 +82,7 @@ namespace clang::tidy::eats {
         if (declaration_ptr) {
             const std::string actual = namedNamespace(declaration_ptr);
             const std::string parent = namedNamespace(declaration_ptr->getParent());
-            if (containsOnlyTypeForwardDeclarations(*declaration_ptr) || namespacePrefix(expected, actual) ||
+            if (containsOnlyExternalDeclarations(*declaration_ptr) || namespacePrefix(expected, actual) ||
                 (namespacePrefix(actual, expected) && containsOnlyNamespaces(*declaration_ptr)) ||
                 (!namespacePrefix(parent, expected) && !namespacePrefix(expected, parent))) {
                 return;

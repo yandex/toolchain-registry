@@ -52,12 +52,13 @@ namespace clang::tidy::eats {
         if (relative.empty() || (!excludedPathRegex_.empty() && excludeRegex_.match(relative))) {
             return std::nullopt;
         }
+        // A hyphen is not allowed in an identifier, so cart-lock/ becomes cart_lock, as eats-cart becomes eats_cart.
         std::string expectedNamespace = matches[1].str();
-        std::replace(expectedNamespace.begin(), expectedNamespace.end(), '-', '_');
         const StringRef directories = llvm::sys::path::parent_path(relative);
         for (auto it = llvm::sys::path::begin(directories); it != llvm::sys::path::end(directories); ++it) {
             expectedNamespace += "::" + it->str();
         }
+        std::replace(expectedNamespace.begin(), expectedNamespace.end(), '-', '_');
         return FilePathInfo{matches[0].str(), relative.str(), std::move(expectedNamespace)};
     }
 
