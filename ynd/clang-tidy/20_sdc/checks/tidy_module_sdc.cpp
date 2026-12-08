@@ -84,6 +84,7 @@
 #include "SdcNoArithmeticCategoryChangeCheck.h"
 #include "SdcNoArrayDecayInCallCheck.h"
 #include "SdcNoArrayVariablesCheck.h"
+#include "SdcCatchClassByReferenceCheck.h"
 #include "SdcNoAsmCheck.h"
 #include "SdcNoAtoFunctionsCheck.h"
 #include "SdcNoBitFieldsCheck.h"
@@ -257,6 +258,7 @@ public:
         CheckFactories.registerCheck<sdc::SdcNoArithmeticCategoryChangeCheck>("sdc-no-arithmetic-category-change");
         CheckFactories.registerCheck<sdc::SdcNoArrayDecayInCallCheck>("sdc-no-array-decay-in-call");
         CheckFactories.registerCheck<sdc::SdcNoArrayVariablesCheck>("sdc-no-array-variables");
+        CheckFactories.registerCheck<sdc::SdcCatchClassByReferenceCheck>("sdc-catch-class-by-reference");
         CheckFactories.registerCheck<sdc::SdcNoAsmCheck>("sdc-no-asm");
         CheckFactories.registerCheck<sdc::SdcNoAtoFunctionsCheck>("sdc-no-ato-functions");
         CheckFactories.registerCheck<sdc::SdcNoBitFieldsCheck>("sdc-no-bit-fields");

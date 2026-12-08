@@ -14,20 +14,22 @@ namespace clang {
 
             namespace {
 
-                // Walk through transparent wrappers (parens, full-expression
-                // wrappers, constant-expression wrappers) to find the first
-                // semantically-meaningful parent of `N`. We deliberately do
-                // *not* walk through ImplicitCastExpr - an outer implicit cast
-                // means the function pointer is being further converted, and
-                // that is exactly what we want to flag.
+                // Follow pointer-preserving wrappers to the context that consumes
+                // the conversion. Other casts (e.g. pointer to bool) are significant.
                 DynTypedNode meaningfulParent(DynTypedNode N, ASTContext& Ctx) {
                     while (true) {
                         auto Parents = Ctx.getParents(N);
                         if (Parents.empty()) return DynTypedNode();
                         DynTypedNode P = Parents[0];
+                        const auto* Cast = P.get<ImplicitCastExpr>();
+                        const auto* Temporary = P.get<MaterializeTemporaryExpr>();
                         if (P.get<ParenExpr>() ||
                             P.get<ConstantExpr>() ||
-                            P.get<FullExpr>()) {
+                            P.get<FullExpr>() ||
+                            (Cast && Cast->getCastKind() == CK_NoOp &&
+                             Cast->getType()->isFunctionPointerType() &&
+                             Cast->getSubExpr()->getType()->isFunctionPointerType()) ||
+                            (Temporary && Temporary->getType()->isFunctionPointerType())) {
                             N = P;
                             continue;
                         }

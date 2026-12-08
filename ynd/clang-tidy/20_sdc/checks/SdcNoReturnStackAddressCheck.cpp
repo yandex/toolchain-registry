@@ -26,11 +26,7 @@ namespace clang {
                     return VD->hasLocalStorage();
                 }
 
-                const VarDecl* varFromDeclRef(const Expr* E) {
-                    const auto* DRE = dyn_cast_or_null<DeclRefExpr>(peel(E));
-                    if (!DRE) return nullptr;
-                    return dyn_cast<VarDecl>(DRE->getDecl());
-                }
+                const VarDecl* findAddressedAutomaticObject(const Expr* E);
 
                 const VarDecl* findBaseAutomaticObject(const Expr* E) {
                     E = peel(E);
@@ -42,18 +38,26 @@ namespace clang {
                     }
 
                     if (const auto* ME = dyn_cast<MemberExpr>(E)) {
+                        const auto* Field = dyn_cast<FieldDecl>(ME->getMemberDecl());
+                        if (!Field || Field->getType()->isReferenceType()) return nullptr;
+                        if (ME->isArrow()) return findAddressedAutomaticObject(ME->getBase());
                         return findBaseAutomaticObject(ME->getBase());
                     }
 
                     if (const auto* ASE = dyn_cast<ArraySubscriptExpr>(E)) {
-                        return findBaseAutomaticObject(ASE->getBase());
+                        return findAddressedAutomaticObject(ASE->getBase());
+                    }
+
+                    if (const auto* UO = dyn_cast<UnaryOperator>(E)) {
+                        if (UO->getOpcode() == UO_Deref)
+                            return findAddressedAutomaticObject(UO->getSubExpr());
                     }
 
                     return nullptr;
                 }
 
                 const VarDecl* findAddressedAutomaticObject(const Expr* E) {
-                    E = E ? E->IgnoreParens() : nullptr;
+                    E = peel(E);
                     if (!E) return nullptr;
 
                     // &x, &x.member, &arr[0]
@@ -66,10 +70,8 @@ namespace clang {
 
                     // Bare array name in pointer-return context: array-to-pointer
                     // decay still designates the automatic array.
-                    const VarDecl* VD = varFromDeclRef(E);
-                    if (VD && VD->getType()->isArrayType() && isAutomaticObject(VD)) {
-                        return VD;
-                    }
+                    if (E->getType()->isArrayType())
+                        return findBaseAutomaticObject(E);
 
                     // std::addressof(x)
                     if (const auto* CE = dyn_cast<CallExpr>(peel(E))) {

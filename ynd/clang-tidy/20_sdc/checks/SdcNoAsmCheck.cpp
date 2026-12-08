@@ -3,6 +3,7 @@
 #include "SdcCodeSelection.h"
 
 #include "clang/ASTMatchers/ASTMatchFinder.h"
+#include "clang/Lex/Lexer.h"
 
 using namespace clang::ast_matchers;
 
@@ -20,8 +21,16 @@ void SdcNoAsmCheck::registerMatchers(MatchFinder* Finder) {
 }
 
 void SdcNoAsmCheck::check(const MatchFinder::MatchResult& Result) {
-    const auto* Asm = Result.Nodes.getNodeAs<AsmStmt>("asm");
-    if (!Asm)
+    const auto* Asm = Result.Nodes.getNodeAs<GCCAsmStmt>("asm");
+    // Rule 10.4.1 covers the standard asm declaration. Extended assembly
+    // syntax is a language extension covered by Rule 4.1.1.
+    if (!Asm || !Asm->isSimple() || Asm->isVolatile())
+        return;
+    const auto& SM = *Result.SourceManager;
+    Token Keyword;
+    if (Lexer::getRawToken(SM.getSpellingLoc(Asm->getAsmLoc()), Keyword, SM,
+                           Result.Context->getLangOpts()) ||
+        Lexer::getSpelling(Keyword, SM, Result.Context->getLangOpts()) != "asm")
         return;
     if (!isInAnalyzedCode(*Asm, Asm->getAsmLoc(), *Result.Context))
         return;

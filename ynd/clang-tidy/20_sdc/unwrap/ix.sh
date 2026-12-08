@@ -185,6 +185,8 @@ SdcNoArrayDecayInCallCheck.cpp
 SdcNoArrayDecayInCallCheck.h
 SdcNoArrayVariablesCheck.cpp
 SdcNoArrayVariablesCheck.h
+SdcCatchClassByReferenceCheck.cpp
+SdcCatchClassByReferenceCheck.h
 SdcNoAsmCheck.cpp
 SdcNoAsmCheck.h
 SdcNoAtoFunctionsCheck.cpp

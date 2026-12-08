@@ -22,10 +22,7 @@ namespace clang {
                 }
 
                 bool isUnsigned(QualType T) {
-                    // isUnsignedIntegerType covers bool, unsigned char/short/
-                    // int/long/long long and enums with unsigned underlying
-                    // type, which is the behaviour the rule wants.
-                    return T->isUnsignedIntegerType();
+                    return !T->isBooleanType() && T->isUnsignedIntegerType();
                 }
 
                 bool isInteger(QualType T) {
@@ -164,7 +161,7 @@ namespace clang {
                 if (isShiftOpcode(Op)) {
                     // ----- LHS -----
                     bool LhsOk = isUnsigned(LT);
-                    if (!LhsOk) {
+                    if (!LhsOk && LT->isSignedIntegerType()) {
                         LhsOk = shiftLhsLiteralExceptionApplies(
                             BO->getLHS(), BO->getRHS(), Ctx);
                     }

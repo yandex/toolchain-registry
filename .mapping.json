@@ -279,6 +279,8 @@
   "ynd/clang-tidy/20_sdc/checks/SdcBracesAroundStatementsCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcBracesAroundStatementsCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcCastUtils.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcCastUtils.cpp",
   "ynd/clang-tidy/20_sdc/checks/SdcCastUtils.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcCastUtils.h",
+  "ynd/clang-tidy/20_sdc/checks/SdcCatchClassByReferenceCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcCatchClassByReferenceCheck.cpp",
+  "ynd/clang-tidy/20_sdc/checks/SdcCatchClassByReferenceCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcCatchClassByReferenceCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcCodeSelection.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcCodeSelection.cpp",
   "ynd/clang-tidy/20_sdc/checks/SdcCodeSelection.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcCodeSelection.h",
   "ynd/clang-tidy/20_sdc/checks/SdcConsistentNoreturnCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcConsistentNoreturnCheck.cpp",
