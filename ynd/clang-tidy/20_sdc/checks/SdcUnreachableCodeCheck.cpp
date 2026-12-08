@@ -40,7 +40,7 @@ bool hasReachableEnumDefault(const CFGBlock* Block, ASTContext& Ctx) {
     return !Cond->EvaluateAsInt(Value, Ctx);
 }
 
-void scanReachable(const CFG& Cfg, ASTContext& Ctx, llvm::BitVector& Reachable) {
+void scanReachable(const CFG& Cfg, ASTContext& Ctx, bool IsConstexpr, llvm::BitVector& Reachable) {
     llvm::SmallVector<const CFGBlock*, 32> Pending;
     Pending.push_back(&Cfg.getEntry());
     while (!Pending.empty()) {
@@ -50,13 +50,23 @@ void scanReachable(const CFG& Cfg, ASTContext& Ctx, llvm::BitVector& Reachable) 
         }
         Reachable.set(Block->getBlockID());
         const bool RestoreDefault = hasReachableEnumDefault(Block, Ctx);
+        // A runtime CFG can prune the opposite arm of is_constant_evaluated().
+        // Restore only the edge selected when the condition is constant-evaluated.
+        const auto* If = dyn_cast_or_null<IfStmt>(Block->getTerminatorStmt());
+        bool ConstantArm = false;
+        const bool HasConstantArm = IsConstexpr && If && !If->isConstexpr() &&
+            !If->isConsteval() && Block->succ_size() == 2 &&
+            llvm::any_of(Block->succs(), [](const CFGBlock::AdjacentBlock& E) {
+                return !E.getReachableBlock() && E.getPossiblyUnreachableBlock();
+            }) && If->getCond()->EvaluateAsBooleanCondition(ConstantArm, Ctx, true);
         unsigned Index = 0;
         for (const auto& Edge : Block->succs()) {
             const CFGBlock* Next = Edge.getReachableBlock();
             // Clang places the default successor last, including the implicit
             // fallthrough when there is no default label. Restore only this
             // edge; dead statements inside the branch remain unreachable.
-            if (!Next && RestoreDefault && Index + 1 == Block->succ_size()) {
+            if (!Next && ((RestoreDefault && Index + 1 == Block->succ_size()) ||
+                          (HasConstantArm && (Index == 0) == ConstantArm))) {
                 Next = Edge.getPossiblyUnreachableBlock();
             }
             if (Next && !Reachable[Next->getBlockID()]) {
@@ -307,7 +317,7 @@ void SdcUnreachableCodeCheck::check(const MatchFinder::MatchResult& Result) {
     }
 
     llvm::BitVector Reachable(Cfg->getNumBlockIDs());
-    scanReachable(*Cfg, *Result.Context, Reachable);
+    scanReachable(*Cfg, *Result.Context, FD->isConstexpr(), Reachable);
 
     // Dedup by file offset: a single source statement can occupy multiple
     // CFG elements/blocks, and we don't want N copies of the same warning.

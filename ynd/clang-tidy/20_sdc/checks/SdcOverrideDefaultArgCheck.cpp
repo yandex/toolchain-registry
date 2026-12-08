@@ -35,12 +35,40 @@ bool hasUsableDefault(const ParmVarDecl* P) {
            !P->hasUninstantiatedDefaultArg();
 }
 
+// Bound temporaries in default arguments are created separately at each call.
+const Expr* temporaryInitializer(const Expr* E) {
+    if (const auto* Cleanups = dyn_cast<ExprWithCleanups>(E))
+        E = Cleanups->getSubExpr();
+    if (const auto* Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+        E = Temporary->getSubExpr();
+    if (const auto* Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+        E = Bind->getSubExpr();
+    return E;
+}
+
+bool isConstantDefault(const Expr* E, const ASTContext& Ctx) {
+    if (E->isValueDependent()) return false;
+    const Expr* Init = temporaryInitializer(E);
+    if (!Init->isPRValue() || !Init->getType()->isRecordType())
+        return E->isCXX11ConstantExpr(Ctx);
+    if (!Init->getType()->isLiteralType(Ctx)) return false;
+    // Evaluate class prvalues with a result object and temporary cleanup.
+    Expr::EvalResult Result;
+    SmallVector<PartialDiagnosticAt, 4> Notes;
+    Result.Diag = &Notes;
+    return Init->EvaluateAsConstantExpr(Result, Ctx) && Notes.empty();
+}
+
 // Project qualification decision: compare source-level expression structure,
 // not evaluated values. Different spellings can convey different intent even
 // when they currently evaluate to the same value.
 bool defaultExpressionsEqual(const Expr* A, const Expr* B,
                              const ASTContext& Ctx) {
     llvm::FoldingSetNodeID IdA, IdB;
+    // Cleanup and temporary-binding nodes describe this use site and may
+    // carry distinct identities for otherwise identical initializers.
+    A = temporaryInitializer(A);
+    B = temporaryInitializer(B);
     A->Profile(IdA, Ctx, /*Canonical=*/true);
     B->Profile(IdB, Ctx, /*Canonical=*/true);
     return IdA == IdB;
@@ -99,8 +127,8 @@ void SdcOverrideDefaultArgCheck::check(
             // The QM decision makes source-level identity an additional,
             // conservative condition; it does not exempt identical
             // non-constant expressions.
-            if (!DerivedDefault->isCXX11ConstantExpr(Ctx) ||
-                !BaseDefault->isCXX11ConstantExpr(Ctx) ||
+            if (!isConstantDefault(DerivedDefault, Ctx) ||
+                !isConstantDefault(BaseDefault, Ctx) ||
                 !defaultExpressionsEqual(DerivedDefault, BaseDefault, Ctx)) {
                 diag(DerivedParam->getDefaultArgRange().getBegin(),
                      "default argument of overriding parameter '%0' and its "

@@ -44,6 +44,15 @@ bool isNoReturnCall(const Expr* E) {
 // Returns true when S (or the last statement it contains) unconditionally
 // exits control: break, continue, return, goto, throw, [[noreturn]] call,
 // or [[fallthrough]].  Recursively descends into compound and if-else nodes.
+bool containsLocalExit(const Stmt* S) {
+    if (!S) return false;
+    if (isa<BreakStmt, GotoStmt, IndirectGotoStmt>(S)) return true;
+    if (const auto* AS = dyn_cast<AttributedStmt>(S))
+        for (const Attr* A : AS->getAttrs())
+            if (isa<FallThroughAttr>(A)) return true;
+    return llvm::any_of(S->children(), containsLocalExit);
+}
+
 bool isUnconditionalTerminator(const Stmt* S) {
     if (!S) return false;
 
@@ -73,6 +82,32 @@ bool isUnconditionalTerminator(const Stmt* S) {
     // User-defined label wrapping another statement (e.g. myLabel: break;)
     if (const auto* LS = dyn_cast<LabelStmt>(S))
         return isUnconditionalTerminator(LS->getSubStmt());
+
+    if (const auto* Nested = dyn_cast<SwitchStmt>(S)) {
+        const auto* Body = dyn_cast<CompoundStmt>(Nested->getBody());
+        if (!Body || containsLocalExit(Body)) return false;
+        // A missing default leaves an unmatched path. Labels buried inside
+        // other statements would introduce additional entries we didn't scan.
+        unsigned DirectLabels = 0;
+        bool HasDefault = false;
+        bool Exits = false;
+        for (const Stmt* Child : llvm::reverse(Body->body())) {
+            const Stmt* Last = Child;
+            while (const auto* Label = dyn_cast<SwitchCase>(Last)) {
+                ++DirectLabels;
+                if (isa<DefaultStmt>(Label)) HasDefault = true;
+                Last = Label->getSubStmt();
+            }
+            if (isUnconditionalTerminator(Last)) Exits = true;
+            if (isa<SwitchCase>(Child) && !Exits) return false;
+        }
+        for (const SwitchCase* Label = Nested->getSwitchCaseList(); Label;
+             Label = Label->getNextSwitchCase()) {
+            if (DirectLabels == 0) return false;
+            --DirectLabels;
+        }
+        return HasDefault && Exits;
+    }
 
     // Compound statement — last child must terminate
     if (const auto* CS = dyn_cast<CompoundStmt>(S))

@@ -66,8 +66,11 @@ namespace clang {
                         const FunctionDecl* Definition = nullptr;
                         if (!FD->hasBody(Definition)) return false;
                         const ParmVarDecl* P = Definition->getParamDecl(Index);
-                        // Cyclic forwarding needs a separate fixed-point proof.
-                        if (Active.size() >= 64 || !Active.insert(P).second) return false;
+                        // An active parameter is already being checked. Its visitor still
+                        // verifies every other use, including escapes after the back edge.
+                        if (Active.contains(P)) return true;
+                        if (Active.size() >= 64) return false;
+                        Active.insert(P);
                         Uses Visitor(*this, P);
                         Visitor.TraverseStmt(const_cast<Stmt*>(Definition->getBody()));
                         Active.erase(P);

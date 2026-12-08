@@ -177,6 +177,7 @@ static void checkForwardCall(const CallExpr* CE, SdcPolicyCheck* Check,
     // parameter. It has no enclosing function parameter to forward at runtime.
     if (P && isa<RequiresExprBodyDecl>(P->getDeclContext())) {
         QualType Type = P->getType();
+        if (const auto* Pack = Type->getAs<PackExpansionType>()) Type = Pack->getPattern();
         QualType Pointee = Type.getNonReferenceType();
         if (Type->isRValueReferenceType() && !Pointee.hasQualifiers() &&
             Pointee->isTemplateTypeParmType() &&
