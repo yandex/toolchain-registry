@@ -40,10 +40,7 @@ const EnumDecl* unscopedUnfixed(QualType Q, ASTContext& Ctx) {
     return ED;
 }
 
-// Returns the EnumDecl if the expression, after stripping implicit casts,
-// has an unscoped-unfixed enum type.
-const EnumDecl* unscopedUnfixedOf(const Expr* E, ASTContext& Ctx) {
-    if (!E) return nullptr;
+const Expr* writtenOperand(const Expr* E) {
     const Expr* Inner = E;
     // IgnoreImpCasts() intentionally preserves some casts marked as part of
     // an explicit cast.  For this rule we need the written source operand,
@@ -63,11 +60,39 @@ const EnumDecl* unscopedUnfixedOf(const Expr* E, ASTContext& Ctx) {
         }
         break;
     }
-    QualType T = Inner->getType();
+    return Inner;
+}
+
+const EnumDecl* unscopedUnfixedOf(const Expr* E, ASTContext& Ctx) {
+    if (!E) return nullptr;
+    QualType T = writtenOperand(E)->getType();
     // ParenListExpr and dependent expressions in template patterns have null or
     // dependent types that crash getCanonicalType() — guard before use.
     if (T.isNull() || T->isDependentType()) return nullptr;
     return unscopedUnfixed(T, Ctx);
+}
+
+bool isFlagOperator(const BinaryOperator* Op) {
+    return Op->getOpcode() == BO_Or || Op->getOpcode() == BO_And;
+}
+
+// Preserve the enum of a homogeneous flag expression across integral promotions.
+const EnumDecl* nonnegativeFlagEnum(const Expr* E, ASTContext& Ctx) {
+    E = writtenOperand(E);
+    if (const auto* Op = dyn_cast<BinaryOperator>(E); Op && isFlagOperator(Op)) {
+        const EnumDecl* Left = nonnegativeFlagEnum(Op->getLHS(), Ctx);
+        return Left && Left == nonnegativeFlagEnum(Op->getRHS(), Ctx) ? Left : nullptr;
+    }
+    const EnumDecl* ED = unscopedUnfixedOf(E, Ctx);
+    if (!ED) return nullptr;
+    const auto* Def = ED->getDefinition();
+    if (Def && !Def->isFixed() && Def->getNumNegativeBits() == 0)
+        return ED->getCanonicalDecl();
+    if (!E->isValueDependent()) {
+        auto Value = E->getIntegerConstantExpr(Ctx);
+        if (Value && !Value->isNegative()) return ED->getCanonicalDecl();
+    }
+    return nullptr;
 }
 
 // Returns true if Target can hold all values of ED without losing information.
@@ -204,7 +229,13 @@ void SdcUnscopedEnumNumericUseCheck::check(
     // --- Arithmetic / bitwise / shift / logical / compound-assignment ---
     if (const auto* BO = Result.Nodes.getNodeAs<BinaryOperator>("arith")) {
         if (isUnevaluated(BO, Ctx)) return;
-        if (!unscopedUnfixedOf(BO->getLHS(), Ctx) &&
+        if (isFlagOperator(BO)) {
+            const EnumDecl* Left = nonnegativeFlagEnum(BO->getLHS(), Ctx);
+            const EnumDecl* Right = nonnegativeFlagEnum(BO->getRHS(), Ctx);
+            if (Left && Left == Right) return;
+            if (!Left && !Right && !unscopedUnfixedOf(BO->getLHS(), Ctx) &&
+                !unscopedUnfixedOf(BO->getRHS(), Ctx)) return;
+        } else if (!unscopedUnfixedOf(BO->getLHS(), Ctx) &&
             !unscopedUnfixedOf(BO->getRHS(), Ctx))
             return;
         diag(BO->getOperatorLoc(),
