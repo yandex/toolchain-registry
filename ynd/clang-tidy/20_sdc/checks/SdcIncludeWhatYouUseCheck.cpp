@@ -5,6 +5,7 @@
 #include "clang/AST/ComparisonCategories.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/FileEntry.h"
+#include "clang/Basic/FileManager.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Format/Format.h"
 #include "clang/Lex/HeaderSearch.h"
@@ -934,14 +935,17 @@ namespace clang::tidy::sdc {
     class SdcIncludeWhatYouUseCheck::Analysis: public CommentHandler {
     public:
         Analysis(SdcIncludeWhatYouUseCheck& Check, ClangTidyContext& TidyContext, StringRef Facades,
-                 StringRef SymbolProviders, bool CheckUnusedIncludes)
+                 StringRef SymbolProviders, StringRef ExcludePathRegex, bool CheckUnusedIncludes)
             : Check(Check), TidyContext(TidyContext), Facades(Facades.str()), SymbolProviders(SymbolProviders.str()),
-              CheckUnusedIncludes(CheckUnusedIncludes) {}
+              ExcludePathRegex(ExcludePathRegex.str()), CheckUnusedIncludes(CheckUnusedIncludes) {}
 
         SdcIncludeWhatYouUseCheck& Check;
         ClangTidyContext& TidyContext;
         std::string Facades;
         std::string SymbolProviders;
+        std::string ExcludePathRegex;
+        std::optional<llvm::Regex> ExcludedPaths;
+        std::string CompilationDirectory;
         std::map<std::string, ProviderSet> ConfiguredProviders;
         bool CheckUnusedIncludes;
         const SourceManager* SM = nullptr;
@@ -1388,6 +1392,44 @@ namespace clang::tidy::sdc {
                 return false;
             }
             return true;
+        }
+
+        void configureExcludedPaths() {
+            if (ExcludePathRegex.empty()) {
+                return;
+            }
+            ExcludedPaths.emplace(ExcludePathRegex);
+            std::string Error;
+            if (!ExcludedPaths->isValid(Error)) {
+                Check.diag("invalid ExcludePathRegex configuration: %0", DiagnosticIDs::Error) << Error;
+                InvalidConfiguration = true;
+                return;
+            }
+
+            llvm::SmallString<128> Directory(".");
+            SM->getFileManager().makeAbsolutePath(Directory);
+            llvm::sys::path::remove_dots(Directory, true);
+            CompilationDirectory = llvm::sys::path::convert_to_slash(Directory);
+            if (!CompilationDirectory.empty() && CompilationDirectory.back() != '/') {
+                CompilationDirectory += '/';
+            }
+        }
+
+        bool isExcludedByPath(SourceLocation Location) const {
+            if (!ExcludedPaths) {
+                return false;
+            }
+            const auto File = SM->getFileEntryRefForID(SM->getFileID(SM->getExpansionLoc(Location)));
+            if (!File) {
+                return false;
+            }
+            llvm::SmallString<128> Path(File->getName());
+            SM->getFileManager().makeAbsolutePath(Path);
+            llvm::sys::path::remove_dots(Path, true);
+            const auto Normalized = llvm::sys::path::convert_to_slash(Path);
+            StringRef Name(Normalized);
+            Name.consume_front(CompilationDirectory);
+            return ExcludedPaths->match(Name);
         }
 
         void addFacade(File Facade, File Target) {
@@ -1843,7 +1885,9 @@ namespace clang::tidy::sdc {
                 if (Used != UsedIncludes.end() && llvm::is_contained(Used->second, Include.Header)) {
                     continue;
                 }
-                Check.diag(Include.Location, "unused include '%0'") << Include.Spelling << Include.Range;
+                if (!isExcludedByPath(Include.Location)) {
+                    Check.diag(Include.Location, "unused include '%0'") << Include.Spelling << Include.Range;
+                }
             }
         }
 
@@ -2002,6 +2046,9 @@ namespace clang::tidy::sdc {
             for (auto& [Owner, FileGroups] : ByFile) {
                 auto FID = SM->getFileID(FileGroups.begin()->second.front().Location);
                 auto Start = SM->getLocForStartOfFile(FID);
+                if (isExcludedByPath(Start)) {
+                    continue;
+                }
                 auto Anchor = FirstInclude.lookup(Owner);
                 if (Anchor.isInvalid()) {
                     Anchor = Start;
@@ -2041,6 +2088,7 @@ namespace clang::tidy::sdc {
             }
             indexIncludes();
             configurePrivateExports();
+            configureExcludedPaths();
             configureFacades();
             configureSymbolProviders();
             if (InvalidConfiguration) {
@@ -2082,9 +2130,10 @@ namespace clang::tidy::sdc {
     };
 
     SdcIncludeWhatYouUseCheck::SdcIncludeWhatYouUseCheck(StringRef Name, ClangTidyContext* Context)
-        : ClangTidyCheck(Name, Context), State(std::make_unique<Analysis>(*this, *Context, Options.get("Facades", "{}"),
-                                                                          Options.get("SymbolProviders", "{}"),
-                                                                          Options.get("CheckUnusedIncludes", true))) {}
+        : ClangTidyCheck(Name, Context)
+        , State(std::make_unique<Analysis>(*this, *Context, Options.get("Facades", "{}"),
+                                           Options.get("SymbolProviders", "{}"), Options.get("ExcludePathRegex", ""),
+                                           Options.get("CheckUnusedIncludes", true))) {}
 
     SdcIncludeWhatYouUseCheck::~SdcIncludeWhatYouUseCheck() = default;
 
@@ -2119,6 +2168,7 @@ namespace clang::tidy::sdc {
     void SdcIncludeWhatYouUseCheck::storeOptions(ClangTidyOptions::OptionMap& Stored) {
         Options.store(Stored, "Facades", State->Facades);
         Options.store(Stored, "SymbolProviders", State->SymbolProviders);
+        Options.store(Stored, "ExcludePathRegex", State->ExcludePathRegex);
         Options.store(Stored, "CheckUnusedIncludes", State->CheckUnusedIncludes);
     }
 
