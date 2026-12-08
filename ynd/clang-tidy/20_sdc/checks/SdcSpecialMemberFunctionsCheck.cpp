@@ -671,7 +671,7 @@ namespace clang {
                     }
 
                     // Exception: Aggregates can be used as public base classes
-                    if (isAggregate(Info.ClassDecl)) {
+                    if (Info.ClassDecl->isAggregate() && !Info.ClassDecl->hasUserDeclaredDestructor()) {
                         continue;
                     }
 
@@ -695,38 +695,14 @@ namespace clang {
                     }
 
                     if (!satisfiesRequirement1 && !satisfiesRequirement2) {
-                        if (!diagnoseAnalysisInstance(*this, Info.ClassDecl, *CheckContext, Info.ClassDecl->getLocation(),
-                             "class used as public base must have either a public virtual destructor "
-                             "(and be unmovable) or a protected non-virtual destructor")) return;
+                        diagnoseAnalysisInstance(*this, Info.ClassDecl, *CheckContext, Info.ClassDecl->getLocation(),
+                            "class used as public base must have either a public virtual destructor "
+                            "(and be unmovable) or a protected non-virtual destructor");
                     }
                 }
 
                 // Clear the map for next translation unit
                 AnalyzedClasses.clear();
-            }
-
-            bool SdcSpecialMemberFunctionsCheck::isAggregate(
-                const CXXRecordDecl* ClassDecl) {
-                if (!ClassDecl) {
-                    return false;
-                }
-
-                // According to rule: "An aggregate, which cannot have a user-declared destructor,
-                // may be used as a public base class"
-                // So we only exempt aggregates that do NOT have a user-declared destructor
-
-                if (!ClassDecl->isAggregate()) {
-                    return false;
-                }
-
-                // Check if it has a user-declared destructor
-                const CXXDestructorDecl* Dtor = ClassDecl->getDestructor();
-                if (Dtor && (Dtor->isUserProvided() || Dtor->isDefaulted() || Dtor->isDeleted())) {
-                    // Has a user-declared destructor, so NOT exempt
-                    return false;
-                }
-
-                return true;
             }
 
             bool SdcSpecialMemberFunctionsCheck::hasPublicVirtualDestructor(

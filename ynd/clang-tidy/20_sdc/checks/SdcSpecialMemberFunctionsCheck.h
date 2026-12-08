@@ -116,7 +116,6 @@ namespace clang {
                 void checkFileLocations(const SpecialMemberInfo& Info);
 
                 // Helper methods for inheritance checking
-                bool isAggregate(const CXXRecordDecl* ClassDecl);
                 bool hasPublicVirtualDestructor(const SpecialMemberInfo& Info);
                 bool hasProtectedDestructor(const SpecialMemberInfo& Info);
 
