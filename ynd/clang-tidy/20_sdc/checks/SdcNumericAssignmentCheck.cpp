@@ -449,8 +449,11 @@ namespace clang {
                         Proto = CE->getCallee()->getType()->getPointeeType()->getAs<FunctionProtoType>();
                     if (!Proto && !FD) {
                         const auto* Member = dyn_cast<BinaryOperator>(CE->getCallee()->IgnoreParens());
-                        if (Member && Member->isPtrMemOp())
-                            Proto = Member->getRHS()->getType()->getPointeeType()->getAs<FunctionProtoType>();
+                        if (Member && Member->isPtrMemOp()) {
+                            // The RHS may still have a dependent type in a template pattern.
+                            if (const auto* Pointer = Member->getRHS()->getType()->getAs<MemberPointerType>())
+                                Proto = Pointer->getPointeeType()->getAs<FunctionProtoType>();
+                        }
                     }
                     if (!FD && !Proto) return;
                     unsigned NumParams = FD ? FD->getNumParams() : Proto->getNumParams();
