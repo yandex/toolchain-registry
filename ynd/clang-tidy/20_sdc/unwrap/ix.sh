@@ -62,6 +62,7 @@ SdcCastUtils.h
 SdcCodeSelection.cpp
 SdcCodeSelection.h
 SdcApprovedDeviations.h
+SdcMacroTokenLocation.h
 SdcDiagnosticBaseline.h
 SdcConsistentNoreturnCheck.cpp
 SdcConsistentNoreturnCheck.h

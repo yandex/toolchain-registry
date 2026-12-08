@@ -1,5 +1,6 @@
 #include "SdcNoCStyleFunctionalCastsCheck.h"
 #include "SdcCodeSelection.h"
+#include "SdcMacroTokenLocation.h"
 #include "SdcPolicyDiagnostic.h"
 
 #include "clang/AST/ASTContext.h"
@@ -55,7 +56,10 @@ namespace clang {
                 // Token pasting spells the type name in Clang's scratch buffer.
                 // Anchor the diagnostic at the invocation that produced it.
                 if (SM.isWrittenInScratchSpace(PrimaryLocation)) {
-                    PrimaryLocation = ExpansionLocation;
+                    // Preserve the macro chain for origin filtering. Clang displays
+                    // the primary at the physical expansion site.
+                    PrimaryLocation = skipScratchExpansions(CastLocation, SM);
+                    ExpansionLocation = SourceLocation();
                 }
                 return PrimaryLocation.isValid() && !SM.isInSystemHeader(PrimaryLocation);
             }

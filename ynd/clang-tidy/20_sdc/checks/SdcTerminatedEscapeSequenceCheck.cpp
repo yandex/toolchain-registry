@@ -139,7 +139,7 @@ void SdcTerminatedEscapeSequenceCheck::checkLiteralToken(
     }
 
     if (TokenLocation.isMacroID()) {
-        DiagnosticLocation = SM.getExpansionLoc(TokenLocation);
+        DiagnosticLocation = TokenLocation;
     }
     for (const Decl* Instance :
          AnalysisInstances.claim(Node, TokenLocation, Context)) {

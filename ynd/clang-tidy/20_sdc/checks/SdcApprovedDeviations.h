@@ -1,6 +1,6 @@
 #pragma once
 
-#include "clang/Basic/SourceManager.h"
+#include "SdcMacroTokenLocation.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Tooling/Core/Diagnostic.h"
 #include "llvm/ADT/SmallString.h"
@@ -27,6 +27,7 @@ struct DeviationRegistry {
     std::string Root;
     std::vector<DeviationEntry> Deviations;
     std::vector<std::string> ExcludeDirs;
+    std::vector<std::string> SystemDirs;
 };
 } // namespace clang::tidy::sdc
 
@@ -46,6 +47,7 @@ template <> struct MappingTraits<clang::tidy::sdc::DeviationRegistry> {
         IO.mapRequired("root", Registry.Root);
         IO.mapRequired("deviations", Registry.Deviations);
         IO.mapOptional("exclude_dirs", Registry.ExcludeDirs);
+        IO.mapOptional("system_dirs", Registry.SystemDirs);
     }
 };
 } // namespace llvm::yaml
@@ -64,25 +66,27 @@ public:
         RegistryError.clear();
         Limits.clear();
         ExcludeDirs.clear();
+        SystemDirs.clear();
+    }
+
+    bool isSystemOrigin(const SourceManager &SM, SourceLocation Loc) {
+        if (RegistryFile.empty() || Loc.isInvalid()) return false;
+        load();
+        if (SystemDirs.empty()) return false;
+        // A macro argument keeps the spelling of the caller's token, even
+        // through nested wrappers. Pasted tokens have a synthetic spelling.
+        Loc = skipScratchExpansions(Loc, SM);
+        return fileState(SM, SM.getFileID(SM.getSpellingLoc(Loc))).System;
     }
 
     bool allows(const SourceManager &SM, FileID File, llvm::StringRef Buffer,
                 unsigned Offset,
                 llvm::SmallVectorImpl<tooling::Diagnostic> &Errors) {
         if (RegistryFile.empty()) return true;
-        if (Manager != &SM) {
-            Manager = &SM;
-            Files.clear();
-        }
         load();
-        auto &State = Files[File.getHashValue()];
+        auto &State = fileState(SM, File);
         if (!State.Scanned) {
             State.Scanned = true;
-            if (const auto Entry = SM.getFileEntryRefForID(File))
-                State.Path = absolutePath(Entry->getName(), "");
-            State.Excluded = llvm::any_of(ExcludeDirs, [&](const std::string &Dir) {
-                return isBelow(State.Path, Dir);
-            });
             if (!State.Excluded) scan(SM, File, Buffer, State);
         }
         if (State.Excluded) return true;
@@ -120,11 +124,29 @@ private:
     struct FileState {
         bool Scanned = false;
         bool Excluded = false;
+        bool System = false;
         std::string Path;
         std::map<unsigned, std::string> Directives;
         std::map<std::string, uint64_t> Counts;
         std::set<unsigned> Reported;
     };
+
+    FileState &fileState(const SourceManager &SM, FileID File) {
+        if (Manager != &SM) {
+            Manager = &SM;
+            Files.clear();
+        }
+        auto [It, Inserted] = Files.try_emplace(File.getHashValue());
+        auto &State = It->second;
+        if (Inserted) {
+            if (const auto Entry = SM.getFileEntryRefForID(File))
+                State.Path = absolutePath(Entry->getName(), "");
+            auto Matches = [&](const std::string &Dir) { return isBelow(State.Path, Dir); };
+            State.System = llvm::any_of(SystemDirs, Matches);
+            State.Excluded = llvm::any_of(ExcludeDirs, Matches);
+        }
+        return State;
+    }
 
     static std::string absolutePath(llvm::StringRef Path, llvm::StringRef Base) {
         llvm::SmallString<256> Result(Path);
@@ -154,6 +176,21 @@ private:
         RegistryError = "invalid SDC deviations file '" + RegistryFile + "': " + Reason.str();
         Limits.clear();
         ExcludeDirs.clear();
+        SystemDirs.clear();
+    }
+
+    bool loadDirectories(const std::vector<std::string> &Dirs, llvm::StringRef Root,
+                         llvm::StringRef Field, std::vector<std::string> &Paths) {
+        for (const std::string &Dir : Dirs) {
+            const auto Path = absolutePath(Dir, Root);
+            if (Dir.empty() || llvm::sys::path::is_absolute(Dir) ||
+                Dir.find_first_of("*?") != std::string::npos || !isBelow(Path, Root)) {
+                invalid(("expected " + Field + " to contain literal relative directories beneath root").str());
+                return false;
+            }
+            Paths.push_back(Path);
+        }
+        return true;
     }
 
     void load() {
@@ -178,15 +215,9 @@ private:
         const std::string RegistryPath = absolutePath(RegistryFile, "");
         const std::string Root = absolutePath(Registry.Root,
                                               llvm::sys::path::parent_path(RegistryPath));
-        for (const std::string &Dir : Registry.ExcludeDirs) {
-            const auto Path = absolutePath(Dir, Root);
-            if (Dir.empty() || llvm::sys::path::is_absolute(Dir) ||
-                Dir.find_first_of("*?") != std::string::npos || !isBelow(Path, Root)) {
-                invalid("expected exclude_dirs to contain literal relative directories beneath root");
-                return;
-            }
-            ExcludeDirs.push_back(Path);
-        }
+        if (!loadDirectories(Registry.ExcludeDirs, Root, "exclude_dirs", ExcludeDirs) ||
+            !loadDirectories(Registry.SystemDirs, Root, "system_dirs", SystemDirs))
+            return;
         for (const auto &Entry : Registry.Deviations) {
             const llvm::StringRef Source = Entry.SourceFile;
             const llvm::StringRef ID = Entry.ID;
@@ -262,6 +293,7 @@ private:
     std::string RegistryError;
     std::map<Key, uint64_t> Limits;
     std::vector<std::string> ExcludeDirs;
+    std::vector<std::string> SystemDirs;
     const SourceManager *Manager = nullptr;
     std::map<unsigned, FileState> Files;
 };

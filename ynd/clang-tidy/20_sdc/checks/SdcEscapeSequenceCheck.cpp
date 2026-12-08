@@ -174,7 +174,7 @@ void SdcEscapeSequenceCheck::checkLiteralToken(
     const SourceLocation WrittenEscapeLoc =
         WrittenLoc.getLocWithOffset(BackslashOffset);
     const SourceLocation DiagnosticLoc =
-        Loc.isMacroID() ? SM.getExpansionLoc(Loc) : WrittenEscapeLoc;
+        Loc.isMacroID() ? Loc : WrittenEscapeLoc;
 
     for (const Decl* Instance : AnalysisInstances.claim(Node, Loc, Context)) {
 

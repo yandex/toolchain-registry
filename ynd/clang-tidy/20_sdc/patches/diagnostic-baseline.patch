@@ -47,12 +47,12 @@
  
  public:
    bool shouldSuppress(DiagnosticsEngine::Level DiagLevel,
-@@ -258,6 +262,25 @@
+@@ -258,6 +262,26 @@
      bool AllowIO, bool EnableNoLintBlocks) {
    if (DiagLevel >= DiagnosticsEngine::Error)
      return false;
-+  // Match only the primary diagnostic's physical expansion location. Do not
-+  // borrow an allowance from a note or a macro definition in another file.
++  // System directories follow the primary token's spelling. Baseline entries
++  // match the primary expansion. Neither takes an allowance from a note.
 +  if (DiagLevel == DiagnosticsEngine::Warning &&
 +      sdc::DiagnosticBaseline::eligible(DiagName) && Diag.hasSourceManager() &&
 +      Diag.getLocation().isValid()) {
@@ -66,14 +66,15 @@
 +        Error.Message = tooling::DiagnosticMessage(Message, SM, Loc);
 +        NoLintErrors.push_back(std::move(Error));
 +      }
-+      if (Baseline.matches(File->getName(), DiagName))
++      if (SdcDeviations.isSystemOrigin(SM, Diag.getLocation()) ||
++          Baseline.matches(File->getName(), DiagName))
 +        return true;
 +    }
 +  }
    return diagHasNoLintInMacro(Diag, DiagName, NoLintErrors, AllowIO,
                                EnableNoLintBlocks);
  }
-@@ -424,6 +447,10 @@
+@@ -424,6 +448,10 @@
  
  NoLintDirectiveHandler::~NoLintDirectiveHandler() = default;
  

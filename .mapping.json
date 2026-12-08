@@ -387,6 +387,7 @@
   "ynd/clang-tidy/20_sdc/checks/SdcMacroMixedUseCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMacroMixedUseCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcMacroParensCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMacroParensCheck.cpp",
   "ynd/clang-tidy/20_sdc/checks/SdcMacroParensCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMacroParensCheck.h",
+  "ynd/clang-tidy/20_sdc/checks/SdcMacroTokenLocation.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMacroTokenLocation.h",
   "ynd/clang-tidy/20_sdc/checks/SdcMainCatchAllCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMainCatchAllCheck.cpp",
   "ynd/clang-tidy/20_sdc/checks/SdcMainCatchAllCheck.h":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMainCatchAllCheck.h",
   "ynd/clang-tidy/20_sdc/checks/SdcMemberAccessCheck.cpp":"toolchains/ynd/clang-tidy/20_sdc/checks/SdcMemberAccessCheck.cpp",

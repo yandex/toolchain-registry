@@ -1,4 +1,5 @@
 #include "SdcCodeSelection.h"
+#include "SdcMacroTokenLocation.h"
 
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
@@ -177,20 +178,7 @@ SourceLocation getUltimateWrittenLocation(SourceLocation Location,
         return Location;
     }
 
-    // Tokens produced by ## are spelled in Clang's scratch buffer.  When the
-    // token still has macro expansion information, walk towards the caller
-    // until its spelling identifies the source that supplied the paste.  A
-    // direct scratch-buffer location has no such provenance and is left for
-    // isWrittenInAnalyzedSource() to reject.
-    while (Location.isMacroID() &&
-           SM.isWrittenInScratchSpace(SM.getSpellingLoc(Location))) {
-        const SourceLocation Caller = SM.getImmediateMacroCallerLoc(Location);
-        if (Caller.isInvalid() || Caller == Location) {
-            break;
-        }
-        Location = Caller;
-    }
-    return SM.getSpellingLoc(Location);
+    return SM.getSpellingLoc(skipScratchExpansions(Location, SM));
 }
 
 bool isWrittenInAnalyzedSource(SourceLocation Location,
