@@ -95,7 +95,7 @@ public:
         if (!RegistryError.empty()) {
             Reason = RegistryError;
         } else if (Found == State.Directives.end() || Found->second.empty()) {
-            Reason = "SDC NOLINT requires a trailing SDC-DEVIATION(id) annotation in the same comment";
+            Reason = "SDC NOLINT requires a deviation ticket (e.g. SDCDEVIATION-123) after the directive in the same comment";
         } else {
             const auto &ID = Found->second;
             const auto Limit = Limits.find({State.Path, ID});
@@ -234,6 +234,28 @@ private:
         }
     }
 
+    static llvm::StringRef annotationID(llvm::StringRef Tail) {
+        if (Tail.contains("NOLINT")) return {};
+
+        constexpr llvm::StringLiteral Prefix = "SDCDEVIATION-";
+        const auto Ticket = Tail.trim();
+        if (Ticket.starts_with(Prefix)) {
+            const auto Number = Ticket.drop_front(Prefix.size());
+            if (!Number.empty() && llvm::all_of(Number, llvm::isDigit)) return Ticket;
+            return {};
+        }
+
+        // Existing approvals can use arbitrary IDs inside the legacy marker.
+        constexpr llvm::StringLiteral Marker = "SDC-DEVIATION(";
+        const auto Tag = Tail.find(Marker);
+        if (Tag == llvm::StringRef::npos) return {};
+        const auto Rest = Tail.substr(Tag + Marker.size());
+        const auto End = Rest.find(')');
+        if (End == llvm::StringRef::npos || Rest.drop_front(End + 1).contains(Marker)) return {};
+        const auto ID = Rest.take_front(End);
+        return validID(ID) ? ID : llvm::StringRef{};
+    }
+
     // Count only real comments. A string literal containing an approval cannot
     // authorize a NOLINT, even though upstream searches raw source text.
     static void scan(const SourceManager &SM, FileID File, llvm::StringRef Buffer,
@@ -253,6 +275,7 @@ private:
             if (!Tok.is(tok::comment)) continue;
             unsigned Base = SM.getFileOffset(Tok.getLocation());
             llvm::StringRef Comment = Buffer.substr(Base, Tok.getLength());
+            if (Comment.starts_with("/*")) Comment.consume_back("*/");
             while (!Comment.empty()) {
                 const auto Split = Comment.split('\n');
                 const auto Line = Split.first;
@@ -269,16 +292,7 @@ private:
                         if (Close == llvm::StringRef::npos) continue;
                         Tail = Tail.drop_front(Close + 1);
                     }
-                    constexpr llvm::StringLiteral Marker = "SDC-DEVIATION(";
-                    const auto Tag = Tail.find(Marker);
-                    std::string ID;
-                    if (Tag != llvm::StringRef::npos && Tail.find("NOLINT") == llvm::StringRef::npos) {
-                        const auto Rest = Tail.substr(Tag + Marker.size());
-                        const auto End = Rest.find(')');
-                        if (End != llvm::StringRef::npos && validID(Rest.take_front(End)) &&
-                            Rest.drop_front(End + 1).find(Marker) == llvm::StringRef::npos)
-                            ID = Rest.take_front(End).str();
-                    }
+                    const std::string ID = annotationID(Tail).str();
                     State.Directives.emplace(Base + Start, ID);
                     if (!ID.empty()) ++State.Counts[ID];
                 }
