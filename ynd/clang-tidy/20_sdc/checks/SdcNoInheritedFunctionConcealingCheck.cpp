@@ -127,7 +127,7 @@ namespace clang {
                 }
 
                 llvm::DenseSet<const CXXMethodDecl*> collectUsingIntroducedFunctions(const CXXRecordDecl* Record) {
-                    llvm::DenseSet<const CXXMethodDecl*> Functions;
+                    SmallVector<const CXXMethodDecl*, 8> Pending;
                     for (const Decl* Declaration : Record->decls()) {
                         const auto* Using = dyn_cast<UsingDecl>(Declaration);
                         if (!Using) {
@@ -135,13 +135,18 @@ namespace clang {
                         }
 
                         for (const UsingShadowDecl* Shadow : Using->shadows()) {
-                            const NamedDecl* Target = Shadow->getTargetDecl();
-                            if (const auto* Method = dyn_cast<CXXMethodDecl>(Target)) {
-                                Functions.insert(Method->getCanonicalDecl());
-                            } else if (const auto* FunctionTemplate = dyn_cast<FunctionTemplateDecl>(Target)) {
-                                if (const auto* Method = dyn_cast<CXXMethodDecl>(FunctionTemplate->getTemplatedDecl())) {
-                                    Functions.insert(Method->getCanonicalDecl());
-                                }
+                            if (const auto* Method = dyn_cast_or_null<CXXMethodDecl>(getAsFunctionDecl(Shadow->getTargetDecl()))) {
+                                Pending.push_back(Method);
+                            }
+                        }
+                    }
+                    // Importing an override also preserves the virtual function it overrides.
+                    llvm::DenseSet<const CXXMethodDecl*> Functions;
+                    while (!Pending.empty()) {
+                        const auto* Method = Pending.pop_back_val()->getCanonicalDecl();
+                        if (Functions.insert(Method).second) {
+                            for (const auto* Base : Method->overridden_methods()) {
+                                Pending.push_back(Base);
                             }
                         }
                     }
