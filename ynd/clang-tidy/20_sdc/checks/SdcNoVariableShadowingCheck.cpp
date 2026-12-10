@@ -206,7 +206,10 @@ namespace clang {
                     }
 
                     bool TraverseFieldDecl(FieldDecl* Declaration) {
-                        handleDeclaration(Declaration);
+                        // C struct and union members have a separate name space.
+                        if (Context_.getLangOpts().CPlusPlus) {
+                            handleDeclaration(Declaration);
+                        }
                         return true;
                     }
 
