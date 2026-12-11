@@ -9,8 +9,9 @@
 namespace clang::tidy::eats {
 
     // A suppression names the check, covers one line and gives a reason:
-    // `// NOLINT(EATS_CPP_MEMORY_ORDER): the counter is only for statistics`.
-    // Reports a bare NOLINT, a wildcard, NOLINTNEXTLINE, NOLINTBEGIN/NOLINTEND and a directive without a reason.
+    // `// NOLINT(EATS_CPP_MEMORY_ORDER): the counter is only for statistics`, or the same with NOLINTNEXTLINE
+    // on the line above. Reports a bare directive, a wildcard, NOLINTBEGIN/NOLINTEND and a directive without
+    // a reason.
     // A bare or wildcard directive suppresses every warning on its line, this one included, so it is reported
     // on the line above.
     class SuppressionScopeCheck: public ClangTidyCheck {

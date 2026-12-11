@@ -30,7 +30,8 @@ namespace clang::tidy::eats {
             const Stmt& body, const NamedDecl* function_ptr, SourceLocation location, const SourceManager& source_manager) = 0;
     };
 
-    // Cyclomatic complexity: `if`, loops, `case`, `&&` and `||` plus one.
+    // Cyclomatic complexity: `if`, loops, `switch`, `&&` and `||` plus one. A `switch` is one branch whatever
+    // the number of its cases, so an exhaustive `switch` over an enum does not grow with the enum.
     class CyclomaticComplexityCheck: public FunctionMetricsCheck {
     public:
         CyclomaticComplexityCheck(StringRef name, ClangTidyContext* context_ptr)

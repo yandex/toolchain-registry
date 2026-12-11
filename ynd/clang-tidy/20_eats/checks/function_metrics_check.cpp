@@ -50,8 +50,8 @@ namespace clang::tidy::eats {
                 return add(statement_ptr->getDoLoc());
             }
 
-            bool VisitCaseStmt(CaseStmt* statement_ptr) {
-                return add(statement_ptr->getCaseLoc());
+            bool VisitSwitchStmt(SwitchStmt* statement_ptr) {
+                return add(statement_ptr->getSwitchLoc());
             }
 
             bool VisitBinaryOperator(BinaryOperator* operator_ptr) {

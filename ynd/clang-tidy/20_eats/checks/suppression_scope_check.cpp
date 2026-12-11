@@ -121,11 +121,6 @@ namespace clang::tidy::eats {
                        kind.empty() && suppresses_itself);
                 return;
             }
-            if (kind == "NEXTLINE") {
-                report(location, "put NOLINT(<check>) at the end of the offending line instead of NOLINTNEXTLINE",
-                       false);
-                return;
-            }
             if (!isReason(rest)) {
                 report(location, "NOLINT has no reason; explain after the directive why the code cannot be fixed here",
                        false);
