@@ -218,8 +218,6 @@
   "ynd/clang-tidy/20_eats/checks/namespace_alias_in_header_check.h":"toolchains/ynd/clang-tidy/20_eats/checks/namespace_alias_in_header_check.h",
   "ynd/clang-tidy/20_eats/checks/namespace_path_check.cpp":"toolchains/ynd/clang-tidy/20_eats/checks/namespace_path_check.cpp",
   "ynd/clang-tidy/20_eats/checks/namespace_path_check.h":"toolchains/ynd/clang-tidy/20_eats/checks/namespace_path_check.h",
-  "ynd/clang-tidy/20_eats/checks/namespace_scope_static_check.cpp":"toolchains/ynd/clang-tidy/20_eats/checks/namespace_scope_static_check.cpp",
-  "ynd/clang-tidy/20_eats/checks/namespace_scope_static_check.h":"toolchains/ynd/clang-tidy/20_eats/checks/namespace_scope_static_check.h",
   "ynd/clang-tidy/20_eats/checks/parameter_count_check.cpp":"toolchains/ynd/clang-tidy/20_eats/checks/parameter_count_check.cpp",
   "ynd/clang-tidy/20_eats/checks/parameter_count_check.h":"toolchains/ynd/clang-tidy/20_eats/checks/parameter_count_check.h",
   "ynd/clang-tidy/20_eats/checks/pragma_once_check.cpp":"toolchains/ynd/clang-tidy/20_eats/checks/pragma_once_check.cpp",

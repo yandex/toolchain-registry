@@ -42,8 +42,6 @@ memory_order_check.cpp
 memory_order_check.h
 namespace_alias_in_header_check.cpp
 namespace_alias_in_header_check.h
-namespace_scope_static_check.cpp
-namespace_scope_static_check.h
 namespace_path_check.cpp
 namespace_path_check.h
 parameter_count_check.cpp

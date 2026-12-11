@@ -49,9 +49,17 @@ namespace clang::tidy::eats {
 
         class ReferenceFinder: public RecursiveASTVisitor<ReferenceFinder> {
         public:
-            explicit ReferenceFinder(const VarDecl& variable)
+            ReferenceFinder(const VarDecl& variable, const MemberExpr* ignored_field_ptr)
                 : variable_(variable)
+                , ignored_field_ptr_(ignored_field_ptr)
             {
+            }
+
+            bool TraverseMemberExpr(MemberExpr* member_ptr) {
+                if (member_ptr == ignored_field_ptr_) {
+                    return true;
+                }
+                return RecursiveASTVisitor<ReferenceFinder>::TraverseMemberExpr(member_ptr);
             }
 
             bool VisitDeclRefExpr(DeclRefExpr* reference_ptr) {
@@ -68,11 +76,12 @@ namespace clang::tidy::eats {
 
         private:
             const VarDecl& variable_;
+            const MemberExpr* ignored_field_ptr_;
             bool found_ = false;
         };
 
-        bool references(const Stmt& statement, const VarDecl& variable) {
-            ReferenceFinder finder(variable);
+        bool references(const Stmt& statement, const VarDecl& variable, const MemberExpr* ignored_field_ptr = nullptr) {
+            ReferenceFinder finder(variable, ignored_field_ptr);
             finder.TraverseStmt(const_cast<Stmt*>(&statement));
             return finder.IsFound();
         }
@@ -211,6 +220,9 @@ namespace clang::tidy::eats {
                 // assignment; any other use ends the fill.
                 for (std::size_t next = index + 1; next < statements.size(); ++next) {
                     if (const MemberExpr* field_ptr = getAssignedField(*statements[next], *variable_ptr)) {
+                        if (references(*statements[next], *variable_ptr, field_ptr)) {
+                            break;
+                        }
                         if (!field_ptr->getBeginLoc().isMacroID() && !field_ptr->getEndLoc().isMacroID()) {
                             const StringRef assigned = Lexer::getSourceText(
                                 CharSourceRange::getTokenRange(field_ptr->getSourceRange()),

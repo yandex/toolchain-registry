@@ -17,7 +17,6 @@
 #include "manual_mutex_lock_check.h"
 #include "memory_order_check.h"
 #include "namespace_alias_in_header_check.h"
-#include "namespace_scope_static_check.h"
 #include "namespace_path_check.h"
 #include "parameter_count_check.h"
 #include "pragma_once_check.h"
@@ -58,7 +57,6 @@ namespace clang::tidy::eats {
             checkFactories.registerCheck<MemoryOrderCheck>("EATS_CPP_MEMORY_ORDER");
             checkFactories.registerCheck<NamespaceAliasInHeaderCheck>("EATS_CPP_NAMESPACE_ALIAS");
             checkFactories.registerCheck<NamespacePathCheck>("EATS_CPP_NAMESPACE_PATH");
-            checkFactories.registerCheck<NamespaceScopeStaticCheck>("EATS_CPP_ANONYMOUS_NAMESPACE");
             checkFactories.registerCheck<ParameterCountCheck>("EATS_COMMON_MAX_PARAMS");
             checkFactories.registerCheck<PragmaOnceCheck>("EATS_CPP_PRAGMA_ONCE");
             checkFactories.registerCheck<VirtualClassDestructorCheck>("EATS_CPP_VIRTUAL_DESTRUCTOR");

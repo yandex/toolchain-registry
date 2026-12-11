@@ -4,22 +4,27 @@
 
 namespace clang::tidy::eats {
 
-class UsingNamespaceOutsideFunctionCheck : public ClangTidyCheck {
-public:
-    UsingNamespaceOutsideFunctionCheck(StringRef name, ClangTidyContext* context)
-        : ClangTidyCheck(name, context)
-    {}
+    class UsingNamespaceOutsideFunctionCheck: public ClangTidyCheck {
+    public:
+        UsingNamespaceOutsideFunctionCheck(StringRef name, ClangTidyContext* context)
+            : ClangTidyCheck(name, context)
+            , headerFileExtensions_(context->getHeaderFileExtensions())
+        {
+        }
 
-    bool isLanguageVersionSupported(const LangOptions& langOpts) const override {
-        return langOpts.CPlusPlus;
-    }
+        bool isLanguageVersionSupported(const LangOptions& langOpts) const override {
+            return langOpts.CPlusPlus;
+        }
 
-    std::optional<TraversalKind> getCheckTraversalKind() const override {
-        return TK_IgnoreUnlessSpelledInSource;
-    }
+        std::optional<TraversalKind> getCheckTraversalKind() const override {
+            return TK_IgnoreUnlessSpelledInSource;
+        }
 
-    void registerMatchers(ast_matchers::MatchFinder* finder) override;
-    void check(const ast_matchers::MatchFinder::MatchResult& result) override;
-};
+        void registerMatchers(ast_matchers::MatchFinder* finder) override;
+        void check(const ast_matchers::MatchFinder::MatchResult& result) override;
 
-}  // namespace clang::tidy::eats
+    private:
+        const FileExtensionsSet headerFileExtensions_;
+    };
+
+} // namespace clang::tidy::eats

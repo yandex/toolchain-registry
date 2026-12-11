@@ -6,22 +6,21 @@ using namespace clang::ast_matchers;
 
 namespace clang::tidy::eats {
 
-namespace {
+    namespace {
 
-AST_MATCHER(LambdaExpr, hasCaptureDefault) {
-    return Node.getCaptureDefault() != LCD_None;
-}
+        AST_MATCHER(LambdaExpr, hasCopyCaptureDefault) {
+            return Node.getCaptureDefault() == LCD_ByCopy;
+        }
 
-}  // namespace
+    } // namespace
 
-void DefaultLambdaCaptureCheck::registerMatchers(MatchFinder* finder) {
-    finder->addMatcher(lambdaExpr(hasCaptureDefault()).bind("lambda"), this);
-}
+    void DefaultLambdaCaptureCheck::registerMatchers(MatchFinder* finder) {
+        finder->addMatcher(lambdaExpr(hasCopyCaptureDefault()).bind("lambda"), this);
+    }
 
-void DefaultLambdaCaptureCheck::check(const MatchFinder::MatchResult& result) {
-    const auto* lambda = result.Nodes.getNodeAs<LambdaExpr>("lambda");
-    const StringRef capture = lambda->getCaptureDefault() == LCD_ByCopy ? "[=]" : "[&]";
-    diag(lambda->getCaptureDefaultLoc(), "default capture '%0'; list the captured entities explicitly") << capture;
-}
+    void DefaultLambdaCaptureCheck::check(const MatchFinder::MatchResult& result) {
+        const auto* lambda = result.Nodes.getNodeAs<LambdaExpr>("lambda");
+        diag(lambda->getCaptureDefaultLoc(), "default capture '[=]'; list the captured entities explicitly");
+    }
 
-}  // namespace clang::tidy::eats
+} // namespace clang::tidy::eats
