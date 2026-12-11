@@ -3477,6 +3477,7 @@ void buildMemoryFacts(FunctionDecl *fn, ASTContext &ctx, facts_pb::Initializatio
     // namespace distinct from scalar reads and pointer-origin obligations.
     const auto *test = dyn_cast_or_null<IfStmt>(block->getTerminatorStmt());
     if (target->has_condition() && test && !test->isConstexpr() &&
+        !isIntentionalBooleanCondition(test->getCond()) &&
         !isSystemLoc(test->getIfLoc(), ctx.getSourceManager())) {
       const uint64_t obligation = (uint64_t(1) << 62) | (uint64_t(block->getBlockID()) + 1);
       auto *read = target->add_operations(); read->set_kind(MO::MO_READ);

@@ -516,7 +516,8 @@ class SemanticBaselineVisitor
   }
 
   void condition(const clang::Expr *expression) {
-    if (expression && !Contexts.varies(expression))
+    if (expression && !isIntentionalBooleanCondition(expression) &&
+        !Contexts.varies(expression))
       candidate("0.0.2", expression->getExprLoc(),
                 "Controlling expression may be invariant; path-sensitive and cross-TU value proof is unavailable");
   }

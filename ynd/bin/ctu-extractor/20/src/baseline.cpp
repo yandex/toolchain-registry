@@ -34,6 +34,11 @@ void emitBaselineCandidate(clang::ASTContext &ctx, llvm::StringRef rule,
   g_facts.push_back(std::move(fact));
 }
 
+// A literal guard is intentional even when parentheses or a macro wrap it.
+bool isIntentionalBooleanCondition(const clang::Expr *condition) {
+  return condition && clang::isa<clang::CXXBoolLiteralExpr>(condition->IgnoreParenImpCasts());
+}
+
 namespace {
 const clang::FunctionDecl *immutableFunctionTarget(const clang::Expr *expr,unsigned depth) {
   if(!expr || depth>16) return nullptr;
@@ -172,6 +177,7 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
   void emitInvariant(llvm::StringRef kind, clang::SourceLocation keyword,
                      const clang::Expr *condition) {
     auto &sm = Context.getSourceManager();
+    if (isIntentionalBooleanCondition(condition)) return;
     const auto evidence = condition->getExprLoc();
     if (!keyword.isMacroID() && !evidence.isMacroID()) {
       emit("0.0.2", kind, keyword, evidence);

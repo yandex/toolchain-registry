@@ -4,6 +4,7 @@
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/StringRef.h"
 
+bool isIntentionalBooleanCondition(const clang::Expr *condition);
 void emitBaselineCandidate(clang::ASTContext &ctx, llvm::StringRef rule,
                            clang::SourceLocation loc, llvm::StringRef reason,
                            bool coverageGap = false, const clang::Expr *read = nullptr,
