@@ -57,6 +57,15 @@ namespace clang::tidy::eats {
             return true;
         }
 
+        // The namespace follows the path, is nested in it, or is an intermediate wrapper of nothing but namespaces.
+        bool followsPath(const NamespaceDecl& declaration, StringRef actual, StringRef expected) {
+            return namespacePrefix(expected, actual) || (namespacePrefix(actual, expected) && containsOnlyNamespaces(declaration));
+        }
+
+        bool onPathToNamespace(StringRef parent, StringRef expected) {
+            return namespacePrefix(parent, expected) || namespacePrefix(expected, parent);
+        }
+
     } // namespace
 
     void NamespacePathCheck::registerMatchers(ast_matchers::MatchFinder* finder_ptr) {
@@ -78,17 +87,26 @@ namespace clang::tidy::eats {
         if (!path_opt.has_value() || (global_ptr && isTypeForwardDeclaration(*global_ptr))) {
             return;
         }
+        // Both service::models and models are valid for src/models/, see FilePathInfo::isPathNamespace.
         const StringRef expected(path_opt.value().expectedNamespace);
+        const StringRef rootless(path_opt.value().rootlessNamespace);
         if (declaration_ptr) {
             const std::string actual = namedNamespace(declaration_ptr);
             const std::string parent = namedNamespace(declaration_ptr->getParent());
-            if (containsOnlyExternalDeclarations(*declaration_ptr) || namespacePrefix(expected, actual) ||
-                (namespacePrefix(actual, expected) && containsOnlyNamespaces(*declaration_ptr)) ||
-                (!namespacePrefix(parent, expected) && !namespacePrefix(expected, parent))) {
+            if (containsOnlyExternalDeclarations(*declaration_ptr) || followsPath(*declaration_ptr, actual, expected) ||
+                (!rootless.empty() && followsPath(*declaration_ptr, actual, rootless))) {
+                return;
+            }
+            // A parent off the path to both namespaces is reported itself, so its children are not.
+            if (!onPathToNamespace(parent, expected) && (rootless.empty() || !onPathToNamespace(parent, rootless))) {
                 return;
             }
         }
-        diag(loc, "declarations in this file should be in namespace '%0'") << expected;
+        if (rootless.empty()) {
+            diag(loc, "declarations in this file should be in namespace '%0'") << expected;
+        } else {
+            diag(loc, "declarations in this file should be in namespace '%0' or '%1'") << expected << rootless;
+        }
     }
 
 } // namespace clang::tidy::eats

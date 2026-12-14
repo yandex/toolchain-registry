@@ -52,14 +52,22 @@ namespace clang::tidy::eats {
         if (relative.empty() || (!excludedPathRegex_.empty() && excludeRegex_.match(relative))) {
             return std::nullopt;
         }
-        // A hyphen is not allowed in an identifier, so cart-lock/ becomes cart_lock, as eats-cart becomes eats_cart.
-        std::string expectedNamespace = matches[1].str();
+        std::string rootlessNamespace;
         const StringRef directories = llvm::sys::path::parent_path(relative);
         for (auto it = llvm::sys::path::begin(directories); it != llvm::sys::path::end(directories); ++it) {
-            expectedNamespace += "::" + it->str();
+            if (!rootlessNamespace.empty()) {
+                rootlessNamespace += "::";
+            }
+            rootlessNamespace += it->str();
         }
+        std::string expectedNamespace = matches[1].str();
+        if (!rootlessNamespace.empty()) {
+            expectedNamespace += "::" + rootlessNamespace;
+        }
+        // A hyphen is not allowed in an identifier, so cart-lock/ becomes cart_lock, as eats-cart becomes eats_cart.
         std::replace(expectedNamespace.begin(), expectedNamespace.end(), '-', '_');
-        return FilePathInfo{matches[0].str(), relative.str(), std::move(expectedNamespace)};
+        std::replace(rootlessNamespace.begin(), rootlessNamespace.end(), '-', '_');
+        return FilePathInfo{matches[0].str(), relative.str(), std::move(expectedNamespace), std::move(rootlessNamespace)};
     }
 
     std::optional<FilePathInfo> FilePathCheck::filePath(const SourceManager& sourceManager, SourceLocation loc) const {

@@ -73,7 +73,7 @@ namespace clang::tidy::eats {
             return;
         }
         const auto path_opt = filePath(*result.SourceManager, declaration_ptr->getLocation());
-        if (!path_opt.has_value() || namedNamespace(context_ptr) != path_opt.value().expectedNamespace) {
+        if (!path_opt.has_value() || !path_opt.value().isPathNamespace(namedNamespace(context_ptr))) {
             return;
         }
         sourceManager_ptr_ = result.SourceManager;

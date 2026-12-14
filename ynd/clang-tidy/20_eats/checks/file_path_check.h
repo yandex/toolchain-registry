@@ -10,7 +10,16 @@ namespace clang::tidy::eats {
     struct FilePathInfo {
         std::string root;
         std::string relative;
+        // The root namespace followed by the directories under the source root: service::models.
         std::string expectedNamespace;
+        // The directories alone: models. Empty for a file right under the source root.
+        std::string rootlessNamespace;
+
+        // The rule recommends the root namespace but allows a service to omit it everywhere. A check cannot tell
+        // what the service does, so a file may live in either namespace.
+        bool isPathNamespace(StringRef name) const {
+            return name == expectedNamespace || (!rootlessNamespace.empty() && name == rootlessNamespace);
+        }
     };
 
     class FilePathCheck: public ClangTidyCheck {
