@@ -83,27 +83,56 @@ public:
 // Serialization / output
 // ---------------------------------------------------------------------------
 
-static std::string serializeDet(const google::protobuf::Message &msg) {
-  std::string out;
-  {
-    google::protobuf::io::StringOutputStream sos(&out);
-    google::protobuf::io::CodedOutputStream cos(&sos);
-    cos.SetSerializationDeterministic(true);
-    msg.SerializeToCodedStream(&cos);
-  }
-  return out;
+static bool serializeDet(const google::protobuf::Message &msg, std::string *out) {
+  google::protobuf::io::StringOutputStream stream(out);
+  google::protobuf::io::CodedOutputStream coded(&stream);
+  coded.SetSerializationDeterministic(true);
+  return msg.SerializeToCodedStream(&coded) && !coded.HadError();
 }
 
-// Returns false on failure; caller must hard-fail, not fall back to writing
-// the uncompressed body (that used to fail-closed only by accident).
-static bool zstdCompress(StringRef data, std::string *out) {
-  size_t bound = ZSTD_compressBound(data.size());
-  out->resize(bound);
-  size_t n = ZSTD_compress(out->data(), bound, data.data(), data.size(),
-                           /*level=*/9);
-  if (ZSTD_isError(n)) return false;
-  out->resize(n);
-  return true;
+// Blob is a wire stream of a header followed by length-delimited facts.
+// Serialize each message independently: a whole TU can exceed protobuf's 2 GiB
+// per-message serializer limit even when every individual fact is small.
+static bool compressBlob(const facts_pb::Blob &headerOnly,
+                         const std::vector<std::string> &facts,
+                         std::string *out) {
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(), ZSTD_freeCCtx);
+  if (!ctx || ZSTD_isError(ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, 9)))
+    return false;
+
+  std::string chunk;
+  if (!serializeDet(headerOnly, &chunk)) return false;
+  using google::protobuf::io::CodedOutputStream;
+  constexpr uint32_t factTag = (facts_pb::Blob::kFactsFieldNumber << 3) | 2;
+  uint64_t bodySize = chunk.size();
+  for (const auto &fact : facts) {
+    bodySize += CodedOutputStream::VarintSize32(factTag) +
+                CodedOutputStream::VarintSize32(fact.size()) + fact.size();
+  }
+  if (ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(ctx.get(), bodySize))) return false;
+
+  std::vector<char> buffer(ZSTD_CStreamOutSize());
+  auto flush = [&](ZSTD_EndDirective mode) {
+    ZSTD_inBuffer input{chunk.data(), chunk.size(), 0};
+    size_t remaining;
+    do {
+      ZSTD_outBuffer output{buffer.data(), buffer.size(), 0};
+      remaining = ZSTD_compressStream2(ctx.get(), &output, &input, mode);
+      if (ZSTD_isError(remaining)) return false;
+      out->append(buffer.data(), output.pos);
+    } while (input.pos < input.size || (mode == ZSTD_e_end && remaining != 0));
+    chunk.clear();
+    return true;
+  };
+  for (const auto &fact : facts) {
+    uint8_t prefix[10];  // Two uint32 varints: field tag and message length.
+    auto *end = CodedOutputStream::WriteVarint32ToArray(factTag, prefix);
+    end = CodedOutputStream::WriteVarint32ToArray(fact.size(), end);
+    chunk.append(reinterpret_cast<const char *>(prefix), end - prefix);
+    chunk.append(fact);
+    if (chunk.size() >= 1024 * 1024 && !flush(ZSTD_e_continue)) return false;
+  }
+  return flush(ZSTD_e_end);
 }
 
 static bool isSourceFile(StringRef a) {
@@ -184,24 +213,22 @@ int main(int argc, char **argv) {
 
   std::vector<std::string> serialized;
   serialized.reserve(g_facts.size());
-  for (auto &f : g_facts) serialized.push_back(serializeDet(f));
+  const bool haveContent = !g_facts.empty() || !ok || paranoidBaseline;
+  while (!g_facts.empty()) {
+    serialized.emplace_back();
+    if (!serializeDet(g_facts.back(), &serialized.back())) {
+      llvm::errs() << "ctu-extractor: failed to serialize fact for " << sourceFile << "\n";
+      return 1;
+    }
+    g_facts.pop_back();
+  }
   std::sort(serialized.begin(), serialized.end());
   serialized.erase(std::unique(serialized.begin(), serialized.end()),
                    serialized.end());
-  for (auto &s : serialized) {
-    facts_pb::Fact *f = blob.add_facts();
-    f->ParseFromString(s);
-  }
-
-  std::string body = serializeDet(blob);
-
-  // An incomplete TU must not collapse to the 0-byte "nothing extracted" case.
-  bool haveContent = !g_facts.empty() || !ok || paranoidBaseline;
   std::string compressed;
-  bool zstdOk = !haveContent || zstdCompress(body, &compressed);
-  if (!zstdOk) {
-    llvm::errs() << "ctu-extractor: ERROR: zstd compression failed\n";
-    return 1;  // an explicit extractor error, not a silent uncompressed fallback
+  if (haveContent && !compressBlob(blob, serialized, &compressed)) {
+    llvm::errs() << "ctu-extractor: failed to encode blob for " << sourceFile << "\n";
+    return 1;
   }
 
   if (!outputPath.empty()) {
