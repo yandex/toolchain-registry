@@ -15,3 +15,20 @@ BOLT_ENABLE_RUNTIME=ON
 bolt
 bolt_rt
 {% endblock %}
+
+{% block patch %}
+{{super()}}
+(base64 -d | patch -p1) << EOF
+{{ix.load_file('patches/runtime-pic.patch') | b64e}}
+EOF
+{% endblock %}
+
+{% block postinstall %}
+# BOLT links these archives at runtime. IX removes lib/ from bin packages.
+runtime_dir="${tmp}/bolt-runtime"
+mkdir -p "${runtime_dir}"
+mv "${out}/lib/libbolt_rt_hugify.a" "${out}/lib/libbolt_rt_instr.a" "${runtime_dir}/"
+{{super()}}
+mkdir -p "${out}/lib"
+mv "${runtime_dir}/libbolt_rt_hugify.a" "${runtime_dir}/libbolt_rt_instr.a" "${out}/lib/"
+{% endblock %}

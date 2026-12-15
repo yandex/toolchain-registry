@@ -69,6 +69,7 @@
   "ynd/bin/bolt/20/patches/01-pr-151927.patch":"toolchains/ynd/bin/bolt/20/patches/01-pr-151927.patch",
   "ynd/bin/bolt/20/patches/02-pr-151923.patch":"toolchains/ynd/bin/bolt/20/patches/02-pr-151923.patch",
   "ynd/bin/bolt/22/ix.sh":"toolchains/ynd/bin/bolt/22/ix.sh",
+  "ynd/bin/bolt/22/patches/runtime-pic.patch":"toolchains/ynd/bin/bolt/22/patches/runtime-pic.patch",
   "ynd/bin/bolt/ix.sh":"toolchains/ynd/bin/bolt/ix.sh",
   "ynd/bin/buf2/ix.sh":"toolchains/ynd/bin/buf2/ix.sh",
   "ynd/bin/buildifier/ix.sh":"toolchains/ynd/bin/buildifier/ix.sh",

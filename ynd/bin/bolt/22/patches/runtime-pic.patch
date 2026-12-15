@@ -1,0 +1,13 @@
+--- a/bolt/runtime/CMakeLists.txt
++++ b/bolt/runtime/CMakeLists.txt
+@@ -61,3 +61,10 @@
++# BOLT links these archives into executables, including PIE. Force PIC in the
++# Clang frontend so flags appended by the IX compiler wrapper cannot disable it.
++if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  list(APPEND BOLT_RT_FLAGS
++    "SHELL:-Xclang -mrelocation-model -Xclang pic -Xclang -pic-level -Xclang 2")
++endif()
++
+ # Don't let the compiler think it can create calls to standard libs
+ target_compile_options(bolt_rt_instr PRIVATE ${BOLT_RT_FLAGS})
+ target_include_directories(bolt_rt_instr PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
