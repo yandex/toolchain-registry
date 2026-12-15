@@ -1,4 +1,5 @@
 #include "SdcIdentifierLeadingUnderscoreCheck.h"
+#include "SdcIdentifierSpelling.h"
 
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
@@ -24,28 +25,6 @@ bool isLiteralOperatorDecl(const NamedDecl* ND) {
                      == DeclarationName::CXXLiteralOperatorName;
 }
 
-// Template specializations (explicit or partial) are exempt per the rule's
-// closing note: they do not introduce new identifiers.
-bool isTemplateSpecialization(const NamedDecl* ND) {
-    if (llvm::isa<ClassTemplateSpecializationDecl>(ND)) {
-        return true;
-    }
-    if (llvm::isa<VarTemplateSpecializationDecl>(ND)) {
-        return true;
-    }
-    if (const auto* FD = llvm::dyn_cast<FunctionDecl>(ND)) {
-        switch (FD->getTemplateSpecializationKind()) {
-            case TSK_ExplicitSpecialization:
-            case TSK_ImplicitInstantiation:
-            case TSK_ExplicitInstantiationDeclaration:
-            case TSK_ExplicitInstantiationDefinition:
-                return true;
-            case TSK_Undeclared:
-                return false;
-        }
-    }
-    return false;
-}
 
 } // namespace
 

@@ -128,6 +128,16 @@
 #include "SdcNoStringFunctionsCheck.h"
 #include "SdcNoSystemCheck.h"
 #include "SdcNoTerminatingFunctionsCheck.h"
+#include "SdcUnusedParametersCheck.h"
+#include "SdcNestedCommentsCheck.h"
+#include "SdcZeroWidthIdentifierCheck.h"
+#include "SdcLiteralSuffixSpacingCheck.h"
+#include "SdcLiteralSuffixFormCheck.h"
+#include "SdcDoubleUnderscoreCheck.h"
+#include "SdcDefinitionsInHeadersCheck.h"
+#include "SdcReturnOnAllPathsCheck.h"
+#include "SdcOverrideSpecifiersCheck.h"
+#include "SdcExpansionToDefinedCheck.h"
 #include "SdcNoThrowStackAddressCheck.h"
 #include "SdcNoTrigraphSequencesCheck.h"
 #include "SdcNoTypeidPolymorphicCheck.h"
@@ -305,6 +315,16 @@ public:
         CheckFactories.registerCheck<sdc::SdcNoStringFunctionsCheck>("sdc-no-string-functions");
         CheckFactories.registerCheck<sdc::SdcNoSystemCheck>("sdc-no-system");
         CheckFactories.registerCheck<sdc::SdcNoTerminatingFunctionsCheck>("sdc-no-terminating-functions");
+        CheckFactories.registerCheck<sdc::SdcUnusedParametersCheck>("sdc-unused-parameters");
+        CheckFactories.registerCheck<sdc::SdcNestedCommentsCheck>("sdc-nested-comments");
+        CheckFactories.registerCheck<sdc::SdcZeroWidthIdentifierCheck>("sdc-zero-width-identifier");
+        CheckFactories.registerCheck<sdc::SdcLiteralSuffixSpacingCheck>("sdc-literal-suffix-spacing");
+        CheckFactories.registerCheck<sdc::SdcLiteralSuffixFormCheck>("sdc-literal-suffix-form");
+        CheckFactories.registerCheck<sdc::SdcDoubleUnderscoreCheck>("sdc-double-underscore");
+        CheckFactories.registerCheck<sdc::SdcDefinitionsInHeadersCheck>("sdc-definitions-in-headers");
+        CheckFactories.registerCheck<sdc::SdcReturnOnAllPathsCheck>("sdc-return-on-all-paths");
+        CheckFactories.registerCheck<sdc::SdcOverrideSpecifiersCheck>("sdc-override-specifiers");
+        CheckFactories.registerCheck<sdc::SdcExpansionToDefinedCheck>("sdc-expansion-to-defined");
         CheckFactories.registerCheck<sdc::SdcNoThrowStackAddressCheck>("sdc-no-throw-stack-address");
         CheckFactories.registerCheck<sdc::SdcNoTrigraphSequencesCheck>("sdc-no-trigraph-sequences");
         CheckFactories.registerCheck<sdc::SdcNoTypeidPolymorphicCheck>("sdc-no-typeid-polymorphic");

@@ -37,6 +37,7 @@ possible_nullptr_check.cpp
 {% block sdc_check_srcs %}
 SdcAlgorithmResultUsedCheck.cpp
 SdcAlgorithmResultUsedCheck.h
+SdcApprovedDeviations.h
 SdcAssertConstantCheck.cpp
 SdcAssertConstantCheck.h
 SdcAssignmentResultUnusedCheck.cpp
@@ -59,11 +60,10 @@ SdcBracesAroundStatementsCheck.cpp
 SdcBracesAroundStatementsCheck.h
 SdcCastUtils.cpp
 SdcCastUtils.h
+SdcCatchClassByReferenceCheck.cpp
+SdcCatchClassByReferenceCheck.h
 SdcCodeSelection.cpp
 SdcCodeSelection.h
-SdcApprovedDeviations.h
-SdcMacroTokenLocation.h
-SdcDiagnosticBaseline.h
 SdcConsistentNoreturnCheck.cpp
 SdcConsistentNoreturnCheck.h
 SdcConsistentParameterNamesCheck.cpp
@@ -76,10 +76,15 @@ SdcCopyMoveSignaturesCheck.cpp
 SdcCopyMoveSignaturesCheck.h
 SdcDeclarationUtils.cpp
 SdcDeclarationUtils.h
+SdcDefinitionsInHeadersCheck.cpp
+SdcDefinitionsInHeadersCheck.h
 SdcDeleteIncompletePtrCheck.cpp
 SdcDeleteIncompletePtrCheck.h
 SdcDeprecatedFeaturesCheck.cpp
 SdcDeprecatedFeaturesCheck.h
+SdcDiagnosticBaseline.h
+SdcDoubleUnderscoreCheck.cpp
+SdcDoubleUnderscoreCheck.h
 SdcDynamicMemoryAutomaticCheck.cpp
 SdcDynamicMemoryAutomaticCheck.h
 SdcEllipsisArgTypeCheck.cpp
@@ -94,6 +99,8 @@ SdcEscapeSequenceCheck.cpp
 SdcEscapeSequenceCheck.h
 SdcExceptionUnfriendlyNoexceptCheck.cpp
 SdcExceptionUnfriendlyNoexceptCheck.h
+SdcExpansionToDefinedCheck.cpp
+SdcExpansionToDefinedCheck.h
 SdcExplicitExpressionParenthesesCheck.cpp
 SdcExplicitExpressionParenthesesCheck.h
 SdcExplicitLambdaCaptureCheck.cpp
@@ -122,6 +129,7 @@ SdcHeaderIntroductionCheck.cpp
 SdcHeaderIntroductionCheck.h
 SdcIdentifierLeadingUnderscoreCheck.cpp
 SdcIdentifierLeadingUnderscoreCheck.h
+SdcIdentifierSpelling.h
 SdcIfElseIfFinalElseCheck.cpp
 SdcIfElseIfFinalElseCheck.h
 SdcIfEndifSameFileCheck.cpp
@@ -159,6 +167,10 @@ SdcInvalidDirectiveCheck.cpp
 SdcInvalidDirectiveCheck.h
 SdcInvariantConditionCheck.cpp
 SdcInvariantConditionCheck.h
+SdcLiteralSuffixFormCheck.cpp
+SdcLiteralSuffixFormCheck.h
+SdcLiteralSuffixSpacingCheck.cpp
+SdcLiteralSuffixSpacingCheck.h
 SdcLocalEvidenceUtils.cpp
 SdcLocalEvidenceUtils.h
 SdcMacroDirectiveInArgCheck.cpp
@@ -169,12 +181,15 @@ SdcMacroMixedUseCheck.cpp
 SdcMacroMixedUseCheck.h
 SdcMacroParensCheck.cpp
 SdcMacroParensCheck.h
+SdcMacroTokenLocation.h
 SdcMainCatchAllCheck.cpp
 SdcMainCatchAllCheck.h
 SdcMemberAccessCheck.cpp
 SdcMemberAccessCheck.h
 SdcMovedFromStateCheck.cpp
 SdcMovedFromStateCheck.h
+SdcNestedCommentsCheck.cpp
+SdcNestedCommentsCheck.h
 SdcNoAddressofOperatorOverloadCheck.cpp
 SdcNoAddressofOperatorOverloadCheck.h
 SdcNoAdvancedMemoryManagementCheck.cpp
@@ -185,8 +200,6 @@ SdcNoArrayDecayInCallCheck.cpp
 SdcNoArrayDecayInCallCheck.h
 SdcNoArrayVariablesCheck.cpp
 SdcNoArrayVariablesCheck.h
-SdcCatchClassByReferenceCheck.cpp
-SdcCatchClassByReferenceCheck.h
 SdcNoAsmCheck.cpp
 SdcNoAsmCheck.h
 SdcNoAtoFunctionsCheck.cpp
@@ -205,6 +218,8 @@ SdcNoCharacterFunctionsCheck.cpp
 SdcNoCharacterFunctionsCheck.h
 SdcNoCommaOperatorCheck.cpp
 SdcNoCommaOperatorCheck.h
+SdcNoCommentLineSplicingCheck.cpp
+SdcNoCommentLineSplicingCheck.h
 SdcNoConstantUnsignedWrapCheck.cpp
 SdcNoConstantUnsignedWrapCheck.h
 SdcNoCsetjmpFacilitiesCheck.cpp
@@ -259,10 +274,6 @@ SdcNoPointerExceptionCheck.cpp
 SdcNoPointerExceptionCheck.h
 SdcNoPointerToIntegralCastCheck.cpp
 SdcNoPointerToIntegralCastCheck.h
-SdcNoCommentLineSplicingCheck.cpp
-SdcNoCommentLineSplicingCheck.h
-SdcSmartPointerRawConstructorCheck.cpp
-SdcSmartPointerRawConstructorCheck.h
 SdcNoPragmaCheck.cpp
 SdcNoPragmaCheck.h
 SdcNoReinterpretCastCheck.cpp
@@ -303,10 +314,12 @@ SdcNoVirtualInheritanceCheck.cpp
 SdcNoVirtualInheritanceCheck.h
 SdcNumericAssignmentCheck.cpp
 SdcNumericAssignmentCheck.h
-SdcPairedGlobalDeleteCheck.cpp
-SdcPairedGlobalDeleteCheck.h
 SdcOverrideDefaultArgCheck.cpp
 SdcOverrideDefaultArgCheck.h
+SdcOverrideSpecifiersCheck.cpp
+SdcOverrideSpecifiersCheck.h
+SdcPairedGlobalDeleteCheck.cpp
+SdcPairedGlobalDeleteCheck.h
 SdcPointerIndirectionCheck.cpp
 SdcPointerIndirectionCheck.h
 SdcPolicyDiagnostic.h
@@ -324,6 +337,8 @@ SdcRefQualifiedReturnCheck.cpp
 SdcRefQualifiedReturnCheck.h
 SdcReservedNamespaceDefinitionCheck.cpp
 SdcReservedNamespaceDefinitionCheck.h
+SdcReturnOnAllPathsCheck.cpp
+SdcReturnOnAllPathsCheck.h
 SdcReturnValueUsedCheck.cpp
 SdcReturnValueUsedCheck.h
 SdcShortCircuitSideEffectsCheck.cpp
@@ -334,6 +349,8 @@ SdcSimpleForCheck.cpp
 SdcSimpleForCheck.h
 SdcSingleVariableDeclarationCheck.cpp
 SdcSingleVariableDeclarationCheck.h
+SdcSmartPointerRawConstructorCheck.cpp
+SdcSmartPointerRawConstructorCheck.h
 SdcSpecialMemberFunctionsCheck.cpp
 SdcSpecialMemberFunctionsCheck.h
 SdcSpecializationLocationCheck.cpp
@@ -354,6 +371,8 @@ SdcUnreachableCodeCheck.cpp
 SdcUnreachableCodeCheck.h
 SdcUnscopedEnumNumericUseCheck.cpp
 SdcUnscopedEnumNumericUseCheck.h
+SdcUnusedParametersCheck.cpp
+SdcUnusedParametersCheck.h
 SdcUnusedTypesCheck.cpp
 SdcUnusedTypesCheck.h
 SdcUnusedVariablesCheck.cpp
@@ -370,6 +389,8 @@ SdcVirtualPMFNullCompareCheck.cpp
 SdcVirtualPMFNullCompareCheck.h
 SdcVolatileAppropriateCheck.cpp
 SdcVolatileAppropriateCheck.h
+SdcZeroWidthIdentifierCheck.cpp
+SdcZeroWidthIdentifierCheck.h
 tidy_module_sdc.cpp
 {% endblock %}
 
