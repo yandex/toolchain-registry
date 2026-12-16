@@ -373,6 +373,9 @@ namespace clang {
                         for (const Expr* Init : List->inits())
                             checkGeneralAssignment(Init, Array->getElementType(), Ctx, *this, "array initialization");
                     } else if (const auto* RD = List->getType()->getAsCXXRecordDecl()) {
+                        // A braced reference can bind to an incomplete class.
+                        RD = RD->getDefinition();
+                        if (!RD) return;
                         if (RD->isUnion()) {
                             const auto* Field = List->getInitializedFieldInUnion();
                             if (Field && List->getNumInits())
