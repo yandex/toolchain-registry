@@ -1,5 +1,6 @@
 #include "class_file_name_check.h"
 
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/Support/Path.h>
 
@@ -37,6 +38,71 @@ namespace clang::tidy::eats {
             return count;
         }
 
+        bool isPlainData(const CXXRecordDecl& declaration) {
+            return declaration.isStruct() && declaration.isAggregate() && methodCount(declaration) == 0 &&
+                   !declaration.hasUserDeclaredDestructor();
+        }
+
+        bool isTagType(const CXXRecordDecl& declaration) {
+            return declaration.getNumBases() != 0 && declaration.field_empty() && methodCount(declaration) == 0 &&
+                   !declaration.hasUserDeclaredDestructor() &&
+                   llvm::none_of(declaration.decls(), [](const Decl* member_ptr) {
+                       const auto* variable_ptr = dyn_cast<VarDecl>(member_ptr);
+                       if (const auto* template_ptr = dyn_cast<VarTemplateDecl>(member_ptr)) {
+                           variable_ptr = template_ptr->getTemplatedDecl();
+                       }
+                       return variable_ptr && variable_ptr->isStaticDataMember();
+                   });
+        }
+
+        const CXXRecordDecl* classPattern(const CXXRecordDecl& declaration) {
+            if (const auto* specialization_ptr = dyn_cast<ClassTemplateSpecializationDecl>(&declaration)) {
+                return specialization_ptr->getSpecializedTemplate()->getTemplatedDecl()->getCanonicalDecl();
+            }
+            return declaration.getCanonicalDecl();
+        }
+
+        const CXXRecordDecl* baseRecord(QualType type) {
+            if (const auto* declaration_ptr = type->getAsCXXRecordDecl()) {
+                return declaration_ptr;
+            }
+            if (const auto* type_ptr = type->getAs<TemplateSpecializationType>()) {
+                if (type_ptr->isTypeAlias()) {
+                    return baseRecord(type_ptr->getAliasedType());
+                }
+                if (const auto* template_ptr = dyn_cast_or_null<ClassTemplateDecl>(type_ptr->getTemplateName().getAsTemplateDecl())) {
+                    return template_ptr->getTemplatedDecl();
+                }
+            }
+            return nullptr;
+        }
+
+        bool inheritsFrom(const CXXRecordDecl& derived, const CXXRecordDecl& base) {
+            llvm::SmallVector<const CXXRecordDecl*, 8> pending{&derived};
+            llvm::SmallPtrSet<const CXXRecordDecl*, 8> visited;
+            while (!pending.empty()) {
+                const auto* declaration_ptr = pending.pop_back_val();
+                const auto* definition_ptr = declaration_ptr->getDefinition();
+                if (!definition_ptr) {
+                    definition_ptr = classPattern(*declaration_ptr)->getDefinition();
+                }
+                if (!definition_ptr || !visited.insert(definition_ptr).second) {
+                    continue;
+                }
+                for (const auto& specifier : definition_ptr->bases()) {
+                    const auto* base_ptr = baseRecord(specifier.getType());
+                    if (!base_ptr) {
+                        continue;
+                    }
+                    if (classPattern(*base_ptr) == classPattern(base)) {
+                        return true;
+                    }
+                    pending.push_back(base_ptr);
+                }
+            }
+            return false;
+        }
+
         bool inAnonymousNamespace(const DeclContext* context_ptr) {
             while (context_ptr && !context_ptr->isTranslationUnit()) {
                 if (const auto* namespace_ptr = dyn_cast<NamespaceDecl>(context_ptr)) {
@@ -59,15 +125,17 @@ namespace clang::tidy::eats {
 
     void ClassFileNameCheck::registerMatchers(ast_matchers::MatchFinder* finder_ptr) {
         using namespace ast_matchers;
-        finder_ptr->addMatcher(cxxRecordDecl(isDefinition(), unless(isImplicit()), unless(isTemplateInstantiation())).bind("class"), this);
+        finder_ptr->addMatcher(
+            cxxRecordDecl(
+                isDefinition(), unless(isImplicit()), unless(isTemplateInstantiation()))
+                .bind("class"),
+            this);
     }
 
     void ClassFileNameCheck::check(const ast_matchers::MatchFinder::MatchResult& result) {
         const auto* declaration_ptr = result.Nodes.getNodeAs<CXXRecordDecl>("class");
         const auto* context_ptr = declaration_ptr->getDeclContext();
-        const bool plainData = declaration_ptr->isStruct() && declaration_ptr->isAggregate() &&
-                               methodCount(*declaration_ptr) == 0 && !declaration_ptr->hasUserDeclaredDestructor();
-        if (plainData || declaration_ptr->getName().empty() ||
+        if (declaration_ptr->getName().empty() ||
             (!context_ptr->isNamespace() && !context_ptr->isTranslationUnit()) || inAnonymousNamespace(context_ptr) ||
             isa<ClassTemplateSpecializationDecl>(declaration_ptr)) {
             return;
@@ -90,13 +158,20 @@ namespace clang::tidy::eats {
         for (const auto& entry : classes_) {
             const StringRef fileName = sourceManager_ptr_->getFilename(entry.second.front()->getLocation());
             const StringRef stem = llvm::sys::path::stem(fileName);
-            const bool hasMainClass = llvm::any_of(entry.second, [stem](const CXXRecordDecl* declaration_ptr) {
-                return snakeCase(declaration_ptr->getName()) == stem;
-            });
+            llvm::SmallVector<const CXXRecordDecl*, 2> mainClasses;
+            for (const auto* declaration_ptr : entry.second) {
+                if (snakeCase(declaration_ptr->getName()) == stem) {
+                    mainClasses.push_back(declaration_ptr);
+                }
+            }
             for (const auto* declaration_ptr : entry.second) {
                 const std::string expected = snakeCase(declaration_ptr->getName());
-                if (expected == stem || (hasMainClass && methodCount(*declaration_ptr) <= helperMaxMethods_ &&
-                                         std::distance(declaration_ptr->field_begin(), declaration_ptr->field_end()) <= helperMaxFields_)) {
+                if (expected == stem || isPlainData(*declaration_ptr) || isTagType(*declaration_ptr) ||
+                    (!mainClasses.empty() && methodCount(*declaration_ptr) <= helperMaxMethods_ &&
+                     std::distance(declaration_ptr->field_begin(), declaration_ptr->field_end()) <= helperMaxFields_) ||
+                    llvm::any_of(mainClasses, [declaration_ptr](const CXXRecordDecl* mainClass_ptr) {
+                        return inheritsFrom(*declaration_ptr, *mainClass_ptr) || inheritsFrom(*mainClass_ptr, *declaration_ptr);
+                    })) {
                     continue;
                 }
                 diag(declaration_ptr->getLocation(), "class '%0' should be in a file named '%1%2'")
