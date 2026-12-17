@@ -9,6 +9,9 @@
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <map>
+#include <string>
+
 using namespace clang::ast_matchers;
 
 namespace clang {
@@ -188,32 +191,47 @@ bool defaultIsLastInChain(const Stmt* S) {
 
 // ── Enum coverage helper ──────────────────────────────────────────────────
 
-// Returns true when all enumerators of ED have a matching case value.
-bool allEnumeratorsCovered(
-    const EnumDecl* ED, const SwitchStmt* SS, ASTContext& Ctx) {
+std::string missingEnumerators(const SwitchStmt* SS, ASTContext& Ctx) {
+    const Expr* Cond = SS->getCond()->IgnoreParenImpCasts();
+    if (Cond->isTypeDependent()) return {};
+    const auto* ET = Cond->getType()->getAs<EnumType>();
+    const auto* ED = ET ? ET->getDecl()->getDefinition() : nullptr;
+    if (!ED || ED->isDependentContext()) return {};
 
-    llvm::SmallVector<llvm::APSInt, 16> CaseVals;
-    for (const SwitchCase* SC = SS->getSwitchCaseList(); SC;
+    // A single case covers all aliases. Compare values across integral
+    // promotions without truncating wide unsigned enumerators.
+    auto Less = [](const llvm::APSInt& A, const llvm::APSInt& B) {
+        return llvm::APSInt::compareValues(A, B) < 0;
+    };
+    std::map<llvm::APSInt, StringRef, decltype(Less)> Missing(Less);
+    for (const auto* E : ED->enumerators())
+        Missing.emplace(E->getInitVal(), E->getName());
+
+    for (const SwitchCase* SC = SS->getSwitchCaseList(); SC && !Missing.empty();
          SC = SC->getNextSwitchCase()) {
-        if (const auto* CS = dyn_cast<CaseStmt>(SC)) {
-            if (const Expr* LHS = CS->getLHS()) {
-                Expr::EvalResult R;
-                if (LHS->EvaluateAsInt(R, Ctx))
-                    CaseVals.push_back(R.Val.getInt());
-            }
+        const auto* CS = dyn_cast<CaseStmt>(SC);
+        if (!CS) continue;
+        // Defer dependent labels until template instantiation.
+        Expr::EvalResult Low, High;
+        if (CS->getLHS()->isValueDependent() || !CS->getLHS()->EvaluateAsInt(Low, Ctx))
+            return {};
+        if (const Expr* End = CS->getRHS()) {
+            if (End->isValueDependent() || !End->EvaluateAsInt(High, Ctx))
+                return {};
+            if (!Less(High.Val.getInt(), Low.Val.getInt()))
+                Missing.erase(Missing.lower_bound(Low.Val.getInt()),
+                              Missing.upper_bound(High.Val.getInt()));
+        } else {
+            Missing.erase(Low.Val.getInt());
         }
     }
-    for (const auto* ECD : ED->enumerators()) {
-        bool found = false;
-        for (const auto& CV : CaseVals) {
-            if (llvm::APSInt::isSameValue(CV, ECD->getInitVal())) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
+
+    std::string Names;
+    for (const auto& Entry : Missing) {
+        if (!Names.empty()) Names += ", ";
+        Names += Entry.second.str();
     }
-    return true;
+    return Names;
 }
 
 } // namespace
@@ -234,14 +252,13 @@ void SdcSwitchStructureCheck::check(
         Children.push_back(SS->getBody());
     }
 
-    if (Children.empty()) {
-        diag(SS->getSwitchLoc(),
-             "switch statement shall have at least two branches");
-        return;
-    }
+    const std::string Missing = missingEnumerators(SS, Ctx);
+    if (!Missing.empty())
+        diag(SS->getSwitchLoc(), "switch statement shall have explicit case labels "
+             "for all named enum values; missing: %0") << Missing;
 
     // ── Sub-clause 4: first statement is a switch label group ─────────────
-    if (!isa<CaseStmt>(Children[0]) && !isa<DefaultStmt>(Children[0])) {
+    if (!Children.empty() && !isa<CaseStmt, DefaultStmt>(Children.front())) {
         diag(Children[0]->getBeginLoc(),
              "first statement in switch body shall be a case or default label");
     }
@@ -307,24 +324,8 @@ void SdcSwitchStructureCheck::check(
     }
 
     if (defaultBranchIdx == -1) {
-        // No default — check enum coverage exception
-        bool exceptionApplies = false;
-        if (const Expr* Cond = SS->getCond()) {
-            // The switch condition is typically promoted (e.g. enum→int);
-            // strip implicit casts to reach the original enum type.
-            QualType T = Cond->IgnoreImpCasts()->getType().getCanonicalType();
-            if (const auto* ET = T->getAs<EnumType>()) {
-                const EnumDecl* ED = ET->getDecl();
-                if (!ED->isScoped() &&
-                    ED->getIntegerTypeSourceInfo() == nullptr &&
-                    allEnumeratorsCovered(ED, SS, Ctx))
-                    exceptionApplies = true;
-            }
-        }
-        if (!exceptionApplies) {
-            diag(SS->getSwitchLoc(),
-                 "switch statement shall have a default label");
-        }
+        diag(SS->getSwitchLoc(),
+             "switch statement shall have a default label");
     } else {
         // Default exists — check placement: first label of first branch OR
         // last label of last branch.

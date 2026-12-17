@@ -31,11 +31,18 @@ bool hasReachableEnumDefault(const CFGBlock* Block, ASTContext& Ctx) {
     }
     const Expr* Cond = Switch->getCond();
     const auto* Enum = Cond->IgnoreImpCasts()->getType()->getAs<EnumType>();
-    if (!Enum || !Enum->getDecl()->isFixed() || Cond->isValueDependent()) {
+    if (!Enum || Cond->isValueDependent()) {
         return false;
     }
-    // Preserve pruning for switches whose condition is known. Covering all
-    // enumerators alone does not cover the values of a fixed underlying type.
+    // The switch check requires a defensive default even for exhaustive
+    // unscoped enums. Preserve pruning of implicit fallthrough for those enums.
+    if (!Enum->getDecl()->isFixed()) {
+        const SwitchCase* Label = Switch->getSwitchCaseList();
+        while (Label && !isa<DefaultStmt>(Label))
+            Label = Label->getNextSwitchCase();
+        if (!Label) return false;
+    }
+    // Preserve pruning for switches whose condition is known.
     Expr::EvalResult Value;
     return !Cond->EvaluateAsInt(Value, Ctx);
 }
