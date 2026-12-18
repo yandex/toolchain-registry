@@ -1,0 +1,41 @@
+An incomplete argument type can have zero length.  read_frame_register_value
+then reads no registers and leaves the non-lazy value without a buffer.
+Copy its metadata without requiring storage for an empty byte range.
+
+--- a/gdb/value.c
++++ b/gdb/value.c
+@@ -1559,5 +1559,6 @@ value::copy () const
+   if (!val->lazy ()
++      && encl_type->length () != 0
+       && !(val->entirely_optimized_out ()
+	   || val->entirely_unavailable ()))
+     {
+       ULONGEST length = val->m_limited_length;
+@@ -4497,2 +4498,22 @@ test_value_copy ()
++static void
++test_value_copy_empty_register ()
++{
++  /* Arrange: a register argument with an incomplete type has no bytes.  */
++  type_allocator alloc (current_inferior ()->arch ());
++  type *arg = alloc.new_type (TYPE_CODE_STRUCT, 0, "Arg");
++  value_ref_ptr val = release_value (value::allocate_lazy (arg));
++  val->set_lval (lval_register);
++  val->set_lazy (false);
++
++  /* Act */
++  value_ref_ptr copy = release_value (val->copy ());
++
++  /* Assert */
++  SELF_CHECK (copy->type () == arg);
++  SELF_CHECK (copy->lval () == lval_register);
++  SELF_CHECK (!copy->lazy ());
++  SELF_CHECK (copy->contents_for_printing ().empty ());
++}
++
+ } /* namespace selftests */
+ #endif /* GDB_SELF_TEST */
+@@ -4579,2 +4600,4 @@ INIT_GDB_FILE (values)
+   selftests::register_test ("value_copy", selftests::test_value_copy);
++  selftests::register_test ("value_copy_empty_register",
++			    selftests::test_value_copy_empty_register);
+ #endif
