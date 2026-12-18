@@ -22,8 +22,8 @@ void SdcNoAsmCheck::registerMatchers(MatchFinder* Finder) {
 
 void SdcNoAsmCheck::check(const MatchFinder::MatchResult& Result) {
     const auto* Asm = Result.Nodes.getNodeAs<GCCAsmStmt>("asm");
-    // Rule 10.4.1 covers the standard asm declaration. Extended assembly
-    // syntax is a language extension covered by Rule 4.1.1.
+    // Only standard asm declarations are covered here.
+    // Extended assembly is a language extension.
     if (!Asm || !Asm->isSimple() || Asm->isVolatile())
         return;
     const auto& SM = *Result.SourceManager;
