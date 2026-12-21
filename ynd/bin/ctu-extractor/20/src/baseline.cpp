@@ -142,6 +142,7 @@ bool hasDefinedMathReturn(const clang::FunctionDecl *function, clang::ASTContext
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Attr.h"
 #include "clang/Analysis/CFG.h"
+#include "clang/Basic/TargetInfo.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
@@ -171,8 +172,10 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
   llvm::DenseSet<const clang::ValueDecl *> Referenced;
   llvm::DenseSet<const clang::FunctionDecl *> RuntimeCalled;
   llvm::StringSet<> AsmLabels;
+  llvm::DenseSet<const clang::CXXRecordDecl *> GenericLambdaOwners;
   bool OpaqueTU = false;
   bool Collecting = true;
+  bool Instantiated = false;
 
   const clang::Expr *plain(const clang::Expr *e) const {
     return e ? e->IgnoreParenImpCasts() : nullptr;
@@ -254,42 +257,87 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
   }
   // This grammar is only a controlling-expression proof. Do not reuse it for
   // memory/UB witnesses: constexpr evaluation alone is not runtime equivalence.
-  bool invariantConstant(const clang::Expr *e, unsigned depth = 0) const {
+  bool invariantBody(const clang::Stmt *s, const clang::FunctionDecl *owner,
+                     unsigned &budget) const {
+    if (!s || !budget) return false;
+    --budget;
+    if (const auto *ret = clang::dyn_cast<clang::ReturnStmt>(s))
+      return invariantExpression(ret->getRetValue(), owner, budget);
+    if (const auto *block = clang::dyn_cast<clang::CompoundStmt>(s)) {
+      for (const auto *child : block->body())
+        if (!invariantBody(child, owner, budget)) return false;
+      return true;
+    }
+    const auto *branch = clang::dyn_cast<clang::IfStmt>(s);
+    return branch && !branch->isConsteval() && !branch->getInit() && !branch->getConditionVariable() &&
+           invariantExpression(branch->getCond(), owner, budget) &&
+           invariantBody(branch->getThen(), owner, budget) &&
+           (!branch->getElse() || invariantBody(branch->getElse(), owner, budget));
+  }
+  bool invariantExpression(const clang::Expr *e, const clang::FunctionDecl *owner,
+                           unsigned &budget) const {
     e = plain(e);
-    if (!e || depth > 32 || e->isValueDependent() || !e->getType()->isIntegralOrEnumerationType()) return false;
+    if (!e || !budget || e->isInstantiationDependent() ||
+        !e->getType()->isIntegralOrEnumerationType()) return false;
+    --budget;
     if (const auto *arg = clang::dyn_cast<clang::CXXDefaultArgExpr>(e))
-      return invariantConstant(arg->getExpr(), depth + 1);
-    if (constant(e)) return true;
-    if (const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(e))
-      return clang::isa<clang::EnumConstantDecl>(ref->getDecl());
+      return invariantExpression(arg->getExpr(), owner, budget);
+    if (clang::isa<clang::IntegerLiteral, clang::CharacterLiteral, clang::CXXBoolLiteralExpr>(e))
+      return true;
+    if (const auto *trait = clang::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(e))
+      return (trait->getKind() == clang::UETT_SizeOf || trait->getKind() == clang::UETT_AlignOf) &&
+             !trait->getTypeOfArgument()->isVariablyModifiedType();
+    if (const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(e)) {
+      if (clang::isa<clang::EnumConstantDecl>(ref->getDecl())) return true;
+      const auto *var = clang::dyn_cast<clang::VarDecl>(ref->getDecl());
+      if (!var || var->getType().isVolatileQualified()) return false;
+      if (const auto *param = clang::dyn_cast<clang::ParmVarDecl>(var))
+        return owner && param->getDeclContext() == owner;
+      // The initializer of a constexpr scalar is itself manifestly constant-evaluated.
+      return var->isConstexpr();
+    }
     if (const auto *u = clang::dyn_cast<clang::UnaryOperator>(e)) {
       auto op = u->getOpcode();
       return (op == clang::UO_Plus || op == clang::UO_Minus || op == clang::UO_Not || op == clang::UO_LNot) &&
-             invariantConstant(u->getSubExpr(), depth + 1);
+             invariantExpression(u->getSubExpr(), owner, budget);
     }
     if (const auto *b = clang::dyn_cast<clang::BinaryOperator>(e))
       return !b->isAssignmentOp() && b->getOpcode() != clang::BO_Comma &&
-             invariantConstant(b->getLHS(), depth + 1) && invariantConstant(b->getRHS(), depth + 1);
+             invariantExpression(b->getLHS(), owner, budget) && invariantExpression(b->getRHS(), owner, budget);
     const auto *call = clang::dyn_cast<clang::CallExpr>(e);
     const auto *callee = call ? call->getDirectCallee() : nullptr;
     const clang::FunctionDecl *definition = nullptr;
-    if (!callee || !callee->isConstexpr() || clang::isa<clang::CXXMethodDecl>(callee) ||
-        callee->isVariadic() || !callee->hasBody(definition) ||
-        !callee->getReturnType()->isIntegerType() || call->getNumArgs() != callee->getNumParams()) return false;
-    const auto *body = clang::dyn_cast<clang::CompoundStmt>(definition->getBody());
-    if (!body || body->size() != 1) return false;
-    const auto *ret = clang::dyn_cast<clang::ReturnStmt>(*body->body_begin());
-    if (!ret || !ret->getRetValue()) return false;
+    if (!callee || !callee->isConstexpr() || callee->getBuiltinID() ||
+        !clang::isa<clang::DeclRefExpr>(plain(call->getCallee())) ||
+        clang::isa<clang::CXXMethodDecl>(callee) || callee->isVariadic() ||
+        !callee->hasBody(definition) || !callee->getReturnType()->isIntegralOrEnumerationType() ||
+        call->getNumArgs() != definition->getNumParams()) return false;
     for (unsigned i = 0; i < call->getNumArgs(); ++i)
-      if (!definition->getParamDecl(i)->getType()->isIntegerType() ||
-          !invariantConstant(call->getArg(i), depth + 1)) return false;
-    const auto *value = plain(ret->getRetValue());
-    if (const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(value))
-      if (const auto *parameter = clang::dyn_cast<clang::ParmVarDecl>(ref->getDecl()))
-        for (const auto *p : definition->parameters())
-          if (parameter == p) return true;
-    // No recursive callee-body evaluation, globals, builtins or hidden effects.
-    return constant(value);
+      if (!definition->getParamDecl(i)->getType()->isIntegralOrEnumerationType() ||
+          !invariantExpression(call->getArg(i), owner, budget)) return false;
+    return invariantBody(definition->getBody(), definition, budget);
+  }
+  bool invariantConstant(const clang::Expr *e) const {
+    unsigned budget = 128;
+    return invariantExpression(e, nullptr, budget) && e->isCXX11ConstantExpr(Context);
+  }
+  // Restrict ?: proofs to an ordinary evaluated result or local initializer.
+  // In particular, never descend from an unevaluated operand to a runtime use.
+  bool runtimeConditional(const clang::ConditionalOperator *e) const {
+    const clang::Stmt *node = e;
+    while (true) {
+      auto parents = Context.getParents(*node);
+      if (parents.size() != 1) return false;
+      if (const auto *var = parents[0].get<clang::VarDecl>())
+        return var->hasLocalStorage() && !var->isConstexpr() && var->getInit() == node;
+      const auto *parent = parents[0].get<clang::Stmt>();
+      if (!parent) return false;
+      if (clang::isa<clang::ReturnStmt>(parent)) return true;
+      if (!clang::isa<clang::ParenExpr, clang::ImplicitCastExpr, clang::ExprWithCleanups,
+                      clang::CXXBindTemporaryExpr, clang::MaterializeTemporaryExpr,
+                      clang::CXXConstructExpr>(parent)) return false;
+      node = parent;
+    }
   }
   bool builtinSpecializationType(clang::QualType type, bool &fixed) const {
     type = type.getCanonicalType();
@@ -485,19 +533,70 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
         emit("18.5.1", "uncaught-noexcept-throw", e->getExprLoc(), owner->getLocation());
     }
   }
-  bool closedPrivateAccess(const clang::CXXRecordDecl *record) const {
-    if (record->isDependentContext()) return false;
-    if (record->isLocalClass() || record->isInAnonymousNamespace()) return true;
-    // External linkage alone need not leave private access open: if all
-    // access-capable bodies are present, an outside TU cannot add a new one
-    // without violating the ODR. Friends/templates/nested classes leave this
-    // certificate open and require whole-program reference aggregation.
+  // A nested data layout cannot introduce a caller in another TU. Require
+  // its entire declaration here, including nested structs and unions.
+  bool fieldOnlyRecord(const clang::CXXRecordDecl *record) const {
+    if (!record->isCompleteDefinition() || record->getNumBases()) return false;
     for (const auto *decl : record->decls()) {
-      if (clang::isa<clang::FriendDecl, clang::FunctionTemplateDecl, clang::ClassTemplateDecl>(decl)) return false;
+      if (decl->isImplicit() || clang::isa<clang::AccessSpecDecl>(decl)) continue;
+      if (const auto *field = clang::dyn_cast<clang::FieldDecl>(decl)) {
+        if (field->hasInClassInitializer()) return false;
+        continue;
+      }
+      const auto *nested = clang::dyn_cast<clang::CXXRecordDecl>(decl);
+      if (!nested || !fieldOnlyRecord(nested)) return false;
+    }
+    return true;
+  }
+  // An ordinary friend class can name the private method from its member
+  // bodies, nested classes and static initializers. A member template (even
+  // of a concrete friend specialization) can acquire a body in another TU.
+  bool closedFriendBodies(const clang::CXXRecordDecl *record) const {
+    record = record ? record->getDefinition() : nullptr;
+    if (!record || record->isDependentContext() || record->isTemplated() ||
+        clang::isa<clang::ClassTemplateSpecializationDecl>(record) ||
+        GenericLambdaOwners.count(record->getCanonicalDecl())) return false;
+    for (const auto *decl : record->decls()) {
+      if (decl->isImplicit()) continue;
+      if (const auto *nested = clang::dyn_cast<clang::CXXRecordDecl>(decl)) {
+        if (!closedFriendBodies(nested)) return false;
+      } else if (const auto *method = clang::dyn_cast<clang::CXXMethodDecl>(decl)) {
+        if (!method->isDeleted() && !method->isDefaulted() && !method->hasBody()) return false;
+      } else if (const auto *var = clang::dyn_cast<clang::VarDecl>(decl)) {
+        if (!var->isStaticDataMember() || !var->getDefinition()) return false;
+      } else if (const auto *enumeration = clang::dyn_cast<clang::EnumDecl>(decl)) {
+        if (!enumeration->getDefinition()) return false;
+      } else if (!clang::isa<clang::FieldDecl, clang::AccessSpecDecl, clang::TypedefNameDecl,
+                             clang::StaticAssertDecl>(decl)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  bool closedPrivateAccess(const clang::CXXRecordDecl *record, const clang::CXXMethodDecl *&missing) const {
+    if (record->isDependentContext() || GenericLambdaOwners.count(record->getCanonicalDecl())) return false;
+    if (record->isLocalClass() || record->isInAnonymousNamespace()) return true;
+    // A final link can discharge one missing ordinary member definition.
+    // Unbounded grants through friends, templates or nested types are outside
+    // this certificate. Explicit instantiations can bypass private access,
+    // so even a class with all bodies present needs a cross-TU use check.
+    for (const auto *decl : record->decls()) {
+      if (const auto *grant = clang::dyn_cast<clang::FriendDecl>(decl)) {
+        const auto *type = grant->getFriendType();
+        if (!type || !closedFriendBodies(type->getType()->getAsCXXRecordDecl())) return false;
+      }
+      if (clang::isa<clang::FunctionTemplateDecl, clang::ClassTemplateDecl, clang::VarTemplateDecl>(decl)) return false;
       if (const auto *nested = clang::dyn_cast<clang::CXXRecordDecl>(decl))
-        if (!nested->isImplicit()) return false;
+        if (!nested->isImplicit() && !fieldOnlyRecord(nested)) return false;
+      // The initializer of an out-of-line static data member has private access.
+      if (const auto *var = clang::dyn_cast<clang::VarDecl>(decl))
+        if (var->isStaticDataMember() && !var->getDefinition()) return false;
       if (const auto *method = clang::dyn_cast<clang::CXXMethodDecl>(decl))
-        if (!method->isImplicit() && !method->isDeleted() && !method->isDefaulted() && !method->hasBody()) return false;
+        if (!method->isImplicit() && !method->isDeleted() && !method->isDefaulted() && !method->hasBody()) {
+          if (missing || !method->getIdentifier() || method->isVirtual() || method->isTemplated() ||
+              !method->isExternallyVisible()) return false;
+          missing = method;
+        }
     }
     return true;
   }
@@ -563,9 +662,30 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
   }
  public:
   explicit PositiveWitnesses(clang::ASTContext &context) : Context(context) {}
+  bool TraverseDecl(clang::Decl *d) {
+    // At a shared template location the proof must hold for the pattern,
+    // independently of the specializations observed in this build.
+    bool instantiated = Instantiated;
+    if (const auto *f = clang::dyn_cast_or_null<clang::FunctionDecl>(d))
+      instantiated |= f->isTemplateInstantiation();
+    if (const auto *record = clang::dyn_cast_or_null<clang::CXXRecordDecl>(d))
+      instantiated |= clang::isTemplateInstantiation(record->getTemplateSpecializationKind());
+    llvm::SaveAndRestore<bool> scope(Instantiated, instantiated);
+    return clang::RecursiveASTVisitor<PositiveWitnesses>::TraverseDecl(d);
+  }
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool VisitDeclRefExpr(clang::DeclRefExpr *ref) {
     if (Collecting) Referenced.insert(clang::cast<clang::ValueDecl>(ref->getDecl()->getCanonicalDecl()));
+    return true;
+  }
+  bool VisitLambdaExpr(clang::LambdaExpr *lambda) {
+    // A generic lambda returned to another TU can look up a private member
+    // there, even when its enclosing function is not itself a template.
+    if (Collecting && lambda->isGenericLambda()) {
+      for (auto *dc = lambda->getLambdaClass()->getDeclContext(); dc; dc = dc->getParent())
+        if (const auto *record = clang::dyn_cast<clang::CXXRecordDecl>(dc))
+          GenericLambdaOwners.insert(record->getCanonicalDecl());
+    }
     return true;
   }
   bool VisitMemberExpr(clang::MemberExpr *ref) {
@@ -605,8 +725,7 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
   }
   bool VisitIfStmt(clang::IfStmt *statement) {
     if (!Collecting && !statement->isConstexpr() && !statement->getInit() &&
-        !statement->getConditionVariable() && invariantConstant(statement->getCond()) &&
-        statement->getCond()->isCXX11ConstantExpr(Context))
+        !statement->getConditionVariable() && !Instantiated && invariantConstant(statement->getCond()))
       emitInvariant("invariant-pure-forwarding-condition", statement->getIfLoc(), statement->getCond());
     else if (!Collecting && !statement->isConstexpr() && !statement->getInit() &&
              !statement->getConditionVariable()) {
@@ -616,18 +735,31 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
     }
     return true;
   }
+  bool VisitConditionalOperator(clang::ConditionalOperator *e) {
+    if (!Collecting && !Instantiated && invariantConstant(e->getCond()) && runtimeConditional(e))
+      emitInvariant("invariant-pure-forwarding-condition", e->getCond()->getBeginLoc(), e->getCond());
+    return true;
+  }
   bool VisitSwitchStmt(clang::SwitchStmt *statement) {
     if (!Collecting && !statement->getInit() && !statement->getConditionVariable() &&
         !isMacroSwitchWrapper(statement, Context.getSourceManager()) && constant(statement->getCond()))
       emitInvariant("constant-switch-control", statement->getSwitchLoc(), statement->getCond());
     return true;
   }
+  bool VisitNamedDecl(clang::NamedDecl *decl) {
+    if (Collecting && decl->getIdentifier() && decl->getName().starts_with("_Z"))
+      OpaqueTU = true; // C source identifiers can spell another entity's ABI symbol.
+    if (Collecting && (decl->hasAttr<clang::AliasAttr>() || decl->hasAttr<clang::WeakRefAttr>() ||
+                       decl->hasAttr<clang::IFuncAttr>()))
+      OpaqueTU = true;
+    if (Collecting)
+      if (const auto *label = decl->getAttr<clang::AsmLabelAttr>()) AsmLabels.insert(label->getLabel());
+    return true;
+  }
   bool VisitAsmStmt(clang::AsmStmt *) { OpaqueTU = true; return true; }
   bool VisitFileScopeAsmDecl(clang::FileScopeAsmDecl *) { OpaqueTU = true; return true; }
   bool VisitFunctionDecl(clang::FunctionDecl *f) {
     if (Collecting) {
-      if (f->hasAttr<clang::AliasAttr>() || f->hasAttr<clang::WeakRefAttr>()) OpaqueTU = true;
-      if (const auto *label = f->getAttr<clang::AsmLabelAttr>()) AsmLabels.insert(label->getLabel());
       if (f->doesThisDeclarationHaveABody() && !f->isDependentContext() &&
           !f->getDescribedFunctionTemplate() && !Context.getSourceManager().isInSystemHeader(f->getLocation()))
         callRelationships(f);
@@ -643,13 +775,33 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
         !usedOverload(f))
       emit("0.2.4", "unreferenced-internal-function", f->getLocation(), body->getLBracLoc());
     if (!OpaqueTU) {
-      const auto *method = clang::dyn_cast<clang::CXXMethodDecl>(f);
+      auto *method = clang::dyn_cast<clang::CXXMethodDecl>(f);
+      const clang::CXXMethodDecl *missing = nullptr;
       if (method && !f->isTemplated() && method->getAccess() == clang::AS_private && !method->isVirtual() &&
           !clang::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl, clang::CXXConversionDecl>(method) &&
           !method->isCopyAssignmentOperator() && !method->isMoveAssignmentOperator() &&
-          closedPrivateAccess(method->getParent()) &&
-          !f->hasAttrs() && !f->isReferenced() && !usedOverload(f))
-        emit("0.2.4", "unreferenced-closed-private-method", f->getLocation(), body->getLBracLoc());
+          !f->hasAttrs() && !f->isReferenced() && closedPrivateAccess(method->getParent(), missing) &&
+          !usedOverload(f)) {
+        if (!method->isExternallyVisible() && !missing) {
+          emit("0.2.4", "unreferenced-tu-local-private-method", f->getLocation(), body->getLBracLoc());
+        } else if (method->getIdentifier() && method->isExternallyVisible() &&
+                   !method->getCanonicalDecl()->hasAttrs() && !method->isUsed() &&
+                   !f->getLocation().isMacroID() && !body->getLBracLoc().isMacroID()) {
+          // A used overload can exempt this method. Restrict the link proof
+          // to a single ordinary member with this name.
+          const auto sameName = method->getParent()->lookup(method->getDeclName());
+          if (sameName.isSingleResult()) {
+            facts_pb::Fact fact;
+            fact.set_origin(originOf(false));
+            auto *candidate = fact.mutable_private_member_absence();
+            candidate->set_candidate_symbol(mangleName(method, Context));
+            if (missing)
+              candidate->set_missing_member_symbol(mangleName(const_cast<clang::CXXMethodDecl *>(missing), Context));
+            setLoc(candidate->mutable_loc(), f->getLocation(), Context.getSourceManager());
+            g_facts.push_back(std::move(fact));
+          }
+        }
+      }
     }
     callRelationships(f);
     // Constant evaluation, templates and coroutines require separate execution
@@ -711,13 +863,18 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
     if (!Collecting) emit("4.1.1", "gnu-statement-expression", e->getLParenLoc(), e->getRParenLoc());
     return true;
   }
-  void run() {
-    TraverseDecl(Context.getTranslationUnitDecl());
+  bool run() {
+    if (!TraverseDecl(Context.getTranslationUnitDecl())) return false;
     Collecting = false;
-    TraverseDecl(Context.getTranslationUnitDecl());
+    if (!TraverseDecl(Context.getTranslationUnitDecl()) || OpaqueTU) return false;
+    // C linkage or assembler redirects can spell a private member's ABI
+    // symbol directly. Ordinary libc redirects cannot name an Itanium member.
+    for (const auto &label : AsmLabels)
+      if (label.getKey().ltrim('_').starts_with("Z")) return false;
+    return Context.getTargetInfo().getCXXABI().isItaniumFamily();
   }
 };
 }
-void collectPositiveWitnessFacts(clang::ASTContext &context) {
-  PositiveWitnesses(context).run();
+bool collectPositiveWitnessFacts(clang::ASTContext &context) {
+  return PositiveWitnesses(context).run();
 }

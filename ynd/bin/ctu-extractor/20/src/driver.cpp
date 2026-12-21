@@ -52,6 +52,7 @@ static constexpr const char *kToolVersion = "swc-extractor/0.1";
 // Retain the legacy command-line spelling as a no-op for old build commands.
 static bool paranoidBaseline = true;
 static bool baselineCollected = false;
+static bool completePrivateMemberUses = false;
 
 class FactConsumer : public ASTConsumer {
 public:
@@ -62,7 +63,7 @@ public:
     if (paranoidBaseline && Ctx.getLangOpts().CPlusPlus) {
       collectMemoryBaselineFacts(Ctx);
       collectSemanticBaselineFacts(Ctx);
-      collectPositiveWitnessFacts(Ctx);
+      completePrivateMemberUses = collectPositiveWitnessFacts(Ctx);
       baselineCollected = true;
     }
   }
@@ -209,6 +210,7 @@ int main(int argc, char **argv) {
   // stamp it so the analyzer can't mistake this for a clean extraction.
   h->set_incomplete(!ok);
   h->set_has_complete_odr_definition_coverage(true);
+  h->set_has_complete_private_member_uses(completePrivateMemberUses);
   h->set_system_baseline_version(baselineCollected ? 1 : 0);
 
   std::vector<std::string> serialized;

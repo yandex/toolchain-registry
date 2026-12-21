@@ -20,7 +20,7 @@ bool hasDefinedMathReturn(const clang::FunctionDecl *function, clang::ASTContext
 void emitPositiveWitness(clang::ASTContext &ctx, llvm::StringRef rule,
                          llvm::StringRef kind, clang::SourceLocation location,
                          clang::SourceLocation evidence, llvm::StringRef detail = "");
-void collectPositiveWitnessFacts(clang::ASTContext &ctx);
+bool collectPositiveWitnessFacts(clang::ASTContext &ctx);
 void collectMemoryBaselineFacts(clang::ASTContext &ctx);
 void collectSemanticBaselineFacts(clang::ASTContext &ctx);
 

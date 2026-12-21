@@ -593,6 +593,15 @@ message FuncDecl {
   // Missing in old blobs; linker symbol identity alone is insufficient.
   bool has_unambiguous_source_identity = 40;
   uint32 source_identity_version = 41; // 2 excludes dependent/template source identities
+  // Rule 13.3.3. Mismatches observed on Clang's own redeclaration chain for
+  // a source declaration. Empty previous names mark positions with no proof.
+  message ParameterRedeclaration {
+    SourceRef loc = 1;
+    repeated string names = 2;
+  }
+  repeated ParameterRedeclaration parameter_redeclarations = 42;
+  // Includes non-call references such as the formation of a pointer to member.
+  bool is_referenced_private_member = 43;
 }
 
 message VarDecl {
@@ -1017,6 +1026,15 @@ message BaselineCandidate {
   repeated SourceRef violation_witness_sites = 13;
 }
 
+// Conditional evidence only. A complete link must exclude both references
+// to the candidate and a definition of its one missing access-capable member,
+// if any. An empty missing_member_symbol means all such bodies were visible.
+message PrivateMemberAbsence {
+  string candidate_symbol = 1;
+  string missing_member_symbol = 2;
+  SourceRef loc = 3;
+}
+
 message Fact {
   OriginClass origin = 1;
   oneof kind {
@@ -1036,6 +1054,7 @@ message Fact {
     DynamicTypeUse dynamic_type_use = 15;
     BaselineCandidate baseline_candidate = 16;
     InitializationFunction initialization_function = 17;
+    PrivateMemberAbsence private_member_absence = 18;
   }
 }
 
@@ -1064,6 +1083,9 @@ message BlobHeader {
   // Version of the opt-in conservative baseline traversal (0 = not run).
   // This records producer capability, not proof of complete rule coverage.
   uint32 system_baseline_version = 8;
+  // All private member declarations were visited and no opaque assembler or
+  // alias can introduce references outside ordinary C++ name lookup.
+  bool has_complete_private_member_uses = 9;
 }
 
 // A whole per-TU fact table: one header + the canonically-sorted, deduped

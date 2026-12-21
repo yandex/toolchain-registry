@@ -15,6 +15,40 @@
 #include "source_utils.h"
 
 namespace {
+// Even a dependent pattern has a known source identity within the AST. Compare each named
+// parameter with its nearest named predecessor on Clang's own redeclaration
+// chain. Emit both sides of each positive proof together in the current fact.
+void collectParameterRedeclarations(const FunctionDecl *function,
+                                           facts_pb::FuncDecl *fact,
+                                           SourceManager &sm) {
+  const FunctionDecl *previous = function->getPreviousDecl();
+  if (!previous) return;
+  unsigned count = function->getNumParams();
+  std::vector<bool> pending(count);
+  unsigned remaining = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    pending[i] = function->getParamDecl(i)->getIdentifier() != nullptr;
+    if (pending[i]) ++remaining;
+  }
+  for (; previous && remaining; previous = previous->getPreviousDecl()) {
+    if (previous->isImplicit() || previous->getNumParams() != count) continue;
+    facts_pb::FuncDecl::ParameterRedeclaration *proof = nullptr;
+    for (unsigned i = 0; i < count; ++i) {
+      auto *before = previous->getParamDecl(i)->getIdentifier();
+      if (!pending[i] || !before) continue;
+      pending[i] = false;
+      --remaining;
+      if (before == function->getParamDecl(i)->getIdentifier()) continue;
+      if (!proof) {
+        proof = fact->add_parameter_redeclarations();
+        setLoc(proof->mutable_loc(), previous->getLocation(), sm);
+        for (unsigned j = 0; j < count; ++j) proof->add_names("");
+      }
+      proof->set_names(i, before->getName().str());
+    }
+  }
+}
+
 // Symbol aliases are valid ABI mechanisms, not source redeclarations. Inspect
 // all visible redeclarations so an inherited/later asm label cannot certify an
 // earlier spelling. Source-level proof consumers require this explicit marker.
@@ -584,8 +618,14 @@ bool FactVisitor::VisitFunctionDecl(FunctionDecl *FD) {
     f->add_params(typeToString(P->getType(), Ctx));
     f->add_param_names(P->getNameAsString());
   }
+  if ((isTemplatePattern || f->has_unambiguous_source_identity()) && !FD->isImplicit())
+    collectParameterRedeclarations(FD, f, SM);
   f->set_has_complete_override_identity(true);
   if (auto *method = dyn_cast<CXXMethodDecl>(FD)) {
+    // A consumer may see a redeclaration with a different access specifier.
+    // The link reducer matches the symbol of a private definition either way.
+    if (!method->isImplicit() && !method->isTemplated() && method->isExternallyVisible())
+      f->set_is_referenced_private_member(method->isReferenced() || method->isUsed());
     std::vector<facts_pb::EntityId> overriddenIds;
     overriddenIds.reserve(method->size_overridden_methods());
     for (const CXXMethodDecl *baseMethod : method->overridden_methods()) {
