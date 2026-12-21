@@ -39,6 +39,25 @@ bool isIntentionalBooleanCondition(const clang::Expr *condition) {
   return condition && clang::isa<clang::CXXBoolLiteralExpr>(condition->IgnoreParenImpCasts());
 }
 
+bool isLiteralZero(const clang::Expr *expression) {
+  const auto *literal = clang::dyn_cast<clang::IntegerLiteral>(expression->IgnoreParenImpCasts());
+  return literal && literal->getValue().isZero();
+}
+
+// switch (0) case 0: default: wraps a single statement in logging macros.
+bool isMacroSwitchWrapper(const clang::SwitchStmt *statement, const clang::SourceManager &sm) {
+  const auto *control = statement->getCond()->IgnoreParenImpCasts();
+  if (!sm.isMacroBodyExpansion(statement->getSwitchLoc()) ||
+      !sm.isMacroBodyExpansion(control->getExprLoc()) || !isLiteralZero(control))
+    return false;
+  const auto *label = clang::dyn_cast<clang::CaseStmt>(statement->getBody());
+  if (!label || label->getRHS() || !isLiteralZero(label->getLHS()->IgnoreUnlessSpelledInSource()) ||
+      !clang::isa<clang::DefaultStmt>(label->getSubStmt()))
+    return false;
+  const auto *first = statement->getSwitchCaseList();
+  return first && first->getNextSwitchCase() && !first->getNextSwitchCase()->getNextSwitchCase();
+}
+
 namespace {
 const clang::FunctionDecl *immutableFunctionTarget(const clang::Expr *expr,unsigned depth) {
   if(!expr || depth>16) return nullptr;
@@ -598,7 +617,8 @@ class PositiveWitnesses : public clang::RecursiveASTVisitor<PositiveWitnesses> {
     return true;
   }
   bool VisitSwitchStmt(clang::SwitchStmt *statement) {
-    if (!Collecting && !statement->getInit() && !statement->getConditionVariable() && constant(statement->getCond()))
+    if (!Collecting && !statement->getInit() && !statement->getConditionVariable() &&
+        !isMacroSwitchWrapper(statement, Context.getSourceManager()) && constant(statement->getCond()))
       emitInvariant("constant-switch-control", statement->getSwitchLoc(), statement->getCond());
     return true;
   }

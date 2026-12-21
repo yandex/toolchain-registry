@@ -530,7 +530,8 @@ class SemanticBaselineVisitor
     return true;
   }
   bool VisitDoStmt(clang::DoStmt *statement) {
-    if (!cannotReachDoCondition(statement->getBody())) condition(statement->getCond());
+    if (!isLiteralZero(statement->getCond()) && !cannotReachDoCondition(statement->getBody()))
+      condition(statement->getCond());
     return true;
   }
   bool VisitForStmt(clang::ForStmt *statement) {
@@ -538,7 +539,7 @@ class SemanticBaselineVisitor
     return true;
   }
   bool VisitSwitchStmt(clang::SwitchStmt *statement) {
-    condition(statement->getCond());
+    if (!isMacroSwitchWrapper(statement, Context.getSourceManager())) condition(statement->getCond());
     return true;
   }
   bool VisitConditionalOperator(clang::ConditionalOperator *expression) {

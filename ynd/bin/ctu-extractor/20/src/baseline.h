@@ -5,6 +5,8 @@
 #include "llvm/ADT/StringRef.h"
 
 bool isIntentionalBooleanCondition(const clang::Expr *condition);
+bool isLiteralZero(const clang::Expr *expression);
+bool isMacroSwitchWrapper(const clang::SwitchStmt *statement, const clang::SourceManager &sm);
 void emitBaselineCandidate(clang::ASTContext &ctx, llvm::StringRef rule,
                            clang::SourceLocation loc, llvm::StringRef reason,
                            bool coverageGap = false, const clang::Expr *read = nullptr,

@@ -154,6 +154,8 @@ class Proof {
       if (!bounded) return false;
       Writes writes(v);
       writes.TraverseStmt(const_cast<clang::Expr *>(loop->getCond()));
+      writes.ResetContext = &C;
+      writes.IncrementStep = increment;
       writes.TraverseStmt(const_cast<clang::Stmt *>(loop->getBody()));
       return !writes.Unknown && writes.Increments.empty();
     }
@@ -566,7 +568,7 @@ class Proof {
     bool Unknown = false;
     bool EscapesOnly = false;
     clang::ASTContext *ResetContext = nullptr;
-    uint64_t ResetLimit = 0;
+    bool IncrementStep = false;
     const clang::VarDecl *IgnoredBinding = nullptr;
     llvm::SmallVector<const clang::UnaryOperator *, 4> Increments;
     explicit Writes(const clang::VarDecl *v) : V(v) {}
@@ -606,7 +608,11 @@ class Proof {
       if (!EscapesOnly && e->isAssignmentOp() && aliases(e->getLHS())) {
         if (ResetContext && e->getOpcode() == clang::BO_Assign) {
           auto value = e->getRHS()->getIntegerConstantExpr(*ResetContext);
-          if (value && !value->isNegative() && value->getLimitedValue() < ResetLimit) return true;
+          // The assignment RHS includes conversion to the counter type.
+          // Every other write must preserve room for the same unit step.
+          if (value && variable(e->getLHS()) == V &&
+              ResetContext->hasSameUnqualifiedType(e->getRHS()->getType(), V->getType()) &&
+              (IncrementStep ? !value->isMaxSignedValue() : !value->isMinSignedValue())) return true;
         }
         Unknown = true;
       }

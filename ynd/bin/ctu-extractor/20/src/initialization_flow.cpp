@@ -3306,6 +3306,28 @@ void buildMemoryFacts(FunctionDecl *fn, ASTContext &ctx, facts_pb::Initializatio
       } else if (const auto *unary=dyn_cast<UnaryOperator>(stmt)) {
         if (unary->isIncrementDecrementOp()) flow.store(target,flow.address(unary->getSubExpr()),flow.access(unary->getSubExpr()->getType(),unary->getSubExpr()),MV{});
       } else if (const auto *call=dyn_cast<CallExpr>(stmt)) {
+        // A direct call to a trivial destructor ends the complete local
+        // object's lifetime without executing any user-defined effects.
+        if (const auto *member = dyn_cast<CXXMemberCallExpr>(call)) {
+          const auto *dtor = dyn_cast_or_null<CXXDestructorDecl>(member->getMethodDecl());
+          if (dtor && dtor->isTrivial()) {
+            // Do not infer the order of sibling call arguments from CFG order.
+            const auto parents = ctx.getParents(*call);
+            const Expr *object = member->getImplicitObjectArgument();
+            const auto *ref = object ? dyn_cast<DeclRefExpr>(object->IgnoreParens()) : nullptr;
+            const auto *local = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+            const auto slot = flow.locals.find(local);
+            if (parents.size() == 1 && parents[0].get<CompoundStmt>() &&
+                slot != flow.locals.end() &&
+                ctx.hasSameUnqualifiedType(local->getType(), ctx.getRecordType(dtor->getParent()))) {
+              auto *op = target->add_operations();
+              op->set_kind(MO::MO_END_LOCAL);
+              op->mutable_value()->set_kind(MV::MV_LOCAL);
+              op->mutable_value()->set_index(slot->second);
+              continue;
+            }
+          }
+        }
         if (const auto *assignment=dyn_cast<CXXOperatorCallExpr>(call))
           if (flow.copyAssignment(target,assignment)) continue;
         auto *op=target->add_operations();op->set_temporary(flow.calls[call]);setLoc(op->mutable_loc(),call->getExprLoc(),ctx.getSourceManager());
