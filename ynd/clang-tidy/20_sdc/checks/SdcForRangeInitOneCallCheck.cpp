@@ -1,11 +1,13 @@
 #include "SdcForRangeInitOneCallCheck.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
+#include "llvm/ADT/SmallVector.h"
 
 using namespace clang::ast_matchers;
 
@@ -25,32 +27,17 @@ void SdcForRangeInitOneCallCheck::registerMatchers(MatchFinder* Finder) {
 
 namespace {
 
-// Counts "function calls" in an expression according to the rule:
-//   - Any CallExpr (direct call, member call, overloaded operator)
-//   - Any CXXConstructExpr whose result type is a class type (creates an object)
-//
-// Recursion descends into all sub-expressions so that chained calls and
-// implicit conversions creating class-type objects are all counted.
-int countCalls(const Expr* E) {
-    if (!E) return 0;
-    int Count = 0;
-
-    if (isa<CallExpr>(E)) {
-        // Covers CallExpr, CXXMemberCallExpr, CXXOperatorCallExpr.
-        Count++;
-    } else if (const auto* CE = dyn_cast<CXXConstructExpr>(E)) {
-        // CXXTemporaryObjectExpr is a subclass; covers both.
-        // Only count constructions that produce a class-type object — they
-        // represent "creating an object of class type" per the rule.
-        if (CE->getType()->isRecordType())
-            Count++;
-    }
+// Include implicit class constructions, such as copies of initializer-list
+// elements, alongside explicit calls and overloaded operators.
+void collectCalls(const Expr* E, llvm::SmallVectorImpl<const Expr*>& Calls) {
+    if (isa<CallExpr>(E) ||
+        (isa<CXXConstructExpr>(E) && E->getType()->isRecordType()))
+        Calls.push_back(E);
 
     for (const Stmt* Child : E->children()) {
         if (const auto* ChildExpr = dyn_cast_or_null<Expr>(Child))
-            Count += countCalls(ChildExpr);
+            collectCalls(ChildExpr, Calls);
     }
-    return Count;
 }
 
 } // namespace
@@ -64,12 +51,39 @@ void SdcForRangeInitOneCallCheck::check(
     const Expr* RangeInit = FS->getRangeInit();
     if (!RangeInit) return;
 
-    int Calls = countCalls(RangeInit);
-    if (Calls > 1) {
-        diag(RangeInit->getBeginLoc(),
-             "for-range initializer contains %0 function call(s); "
-             "at most one is permitted")
-            << Calls;
+    llvm::SmallVector<const Expr*, 4> Calls;
+    collectCalls(RangeInit, Calls);
+    if (Calls.size() <= 1) return;
+
+    diag(RangeInit->getBeginLoc(),
+         "for-range initializer contains %0 function call(s); "
+         "at most one is permitted")
+        << static_cast<unsigned>(Calls.size());
+
+    for (const Expr* E : Calls) {
+        if (const auto* Construct = dyn_cast<CXXConstructExpr>(E)) {
+            const auto* Ctor = Construct->getConstructor();
+            diag(Construct->getExprLoc(),
+                 "%select{constructor|copy constructor|move constructor}0 "
+                 "of %1 is called here", DiagnosticIDs::Note)
+                << (Ctor->isCopyConstructor() ? 1 : Ctor->isMoveConstructor() ? 2 : 0)
+                << Construct->getType().getUnqualifiedType();
+            continue;
+        }
+
+        const auto* Call = cast<CallExpr>(E);
+        const auto* Op = dyn_cast<CXXOperatorCallExpr>(Call);
+        const auto* Target = Call->getCallee()->IgnoreParenImpCasts();
+        SourceLocation Loc = Op ? Op->getOperatorLoc() : Target->getExprLoc();
+        if (Loc.isInvalid())
+            Loc = Call->getBeginLoc();
+        if (const auto* Callee = Call->getDirectCallee())
+            diag(Loc, "call to %0 here", DiagnosticIDs::Note) << Callee->getDeclName();
+        else if (const auto* Member = dyn_cast<CXXDependentScopeMemberExpr>(Target))
+            diag(Member->getMemberLoc(), "call to %0 here", DiagnosticIDs::Note)
+                << Member->getMember();
+        else
+            diag(Loc, "function call here", DiagnosticIDs::Note);
     }
 }
 
