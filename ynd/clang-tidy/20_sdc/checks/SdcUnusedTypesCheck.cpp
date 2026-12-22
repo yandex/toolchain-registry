@@ -1,9 +1,9 @@
 #include "SdcUnusedTypesCheck.h"
 #include "SdcCodeSelection.h"
 #include "clang/AST/Attr.h"
-#include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <map>
 #include <set>
 
@@ -39,9 +39,9 @@ bool inDefinition(const Decl *D, const NamedDecl *Identity) {
     }
     return false;
 }
-class TypeInventory : public RecursiveASTVisitor<TypeInventory> {
+
+class TypeCandidates : public RecursiveASTVisitor<TypeCandidates> {
 public:
-    explicit TypeInventory(ASTContext &C) : C(C) {}
     std::map<const NamedDecl *, const NamedDecl *> Candidates;
     std::set<const NamedDecl *> Used;
     bool VisitNamedDecl(NamedDecl *D) {
@@ -54,58 +54,84 @@ public:
         Candidates.emplace(ID, D);
         return true;
     }
-    void use(const NamedDecl *D, const DynTypedNode &N) {
-        if (!D) return;
-        const auto *ID = typeIdentity(D);
-        if (!Candidates.count(ID) || Used.count(ID)) return;
-        llvm::SmallVector<DynTypedNode, 8> Work{N};
-        llvm::SmallPtrSet<const void *, 16> Seen;
-        while (!Work.empty()) {
-            auto Current = Work.pop_back_val();
-            if (const auto *Decl = Current.get<clang::Decl>()) {
-                if (inDefinition(Decl, ID)) return;
-                continue;
-            }
-            for (const auto &P : C.getParents(Current)) {
-                const void *Key = P.getMemoizationData();
-                if (!Key || Seen.insert(Key).second) Work.push_back(P);
+};
+
+class TypeUses : public RecursiveASTVisitor<TypeUses> {
+    using Base = RecursiveASTVisitor<TypeUses>;
+
+public:
+    explicit TypeUses(TypeCandidates &Inventory) : Inventory(Inventory) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool TraverseDecl(Decl *D) {
+        llvm::SaveAndRestore<const Decl *> Scope(CurrentDecl, D);
+        return Base::TraverseDecl(D);
+    }
+
+    bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc &Loc) {
+        const auto &Arg = Loc.getArgument();
+        if (Arg.getKind() == TemplateArgument::Template || Arg.getKind() == TemplateArgument::TemplateExpansion)
+            use(Arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl());
+        return Base::TraverseTemplateArgumentLoc(Loc);
+    }
+
+    bool VisitTypeLoc(TypeLoc TL) {
+        if (auto T = TL.getAs<TagTypeLoc>()) use(T.getDecl());
+        if (auto T = TL.getAs<TypedefTypeLoc>()) use(T.getTypedefNameDecl());
+        if (auto T = TL.getAs<DeducedTemplateSpecializationTypeLoc>())
+            use(T.getTypePtr()->getTemplateName().getAsTemplateDecl());
+        if (auto T = TL.getAs<TemplateSpecializationTypeLoc>()) {
+            const auto *Spec = T.getTypePtr();
+            use(Spec->getTemplateName().getAsTemplateDecl());
+            // Substitution can resolve a dependent member alias without a
+            // separate written TypeLoc (e.g. Result<int> = Traits<int>::type).
+            if (Spec->isTypeAlias()) {
+                if (const auto *Alias = Spec->getAliasedType()->getAs<TypedefType>())
+                    use(Alias->getDecl());
             }
         }
-        Used.insert(ID);
-    }
-    bool VisitTypeLoc(TypeLoc TL) {
-        const NamedDecl *D = nullptr;
-        if (auto T = TL.getAs<TagTypeLoc>()) D = T.getDecl();
-        if (auto T = TL.getAs<TypedefTypeLoc>()) D = T.getTypedefNameDecl();
-        if (auto T = TL.getAs<TemplateSpecializationTypeLoc>()) D = T.getTypePtr()->getTemplateName().getAsTemplateDecl();
-        use(D, DynTypedNode::create(TL)); return true;
+        return true;
     }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
         if (const auto *EC = dyn_cast<EnumConstantDecl>(E->getDecl()))
-            use(cast<EnumDecl>(EC->getDeclContext()), DynTypedNode::create(*E));
+            use(cast<EnumDecl>(EC->getDeclContext()));
         if (const auto *IF = dyn_cast<IndirectFieldDecl>(E->getDecl()))
             for (const auto *D : IF->chain())
                 if (const auto *F = dyn_cast<FieldDecl>(D))
-                    if (F->getParent()->isAnonymousStructOrUnion()) use(F->getParent(), DynTypedNode::create(*E));
+                    if (F->getParent()->isAnonymousStructOrUnion()) use(F->getParent());
         return true;
     }
     bool VisitMemberExpr(MemberExpr *E) {
         if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl()))
-            if (F->getParent()->isAnonymousStructOrUnion()) use(F->getParent(), DynTypedNode::create(*E));
+            if (F->getParent()->isAnonymousStructOrUnion()) use(F->getParent());
         return true;
     }
 private:
-    ASTContext &C;
+    void use(const NamedDecl *D) {
+        if (!D || !CurrentDecl) return;
+        const auto *ID = typeIdentity(D);
+        if (Inventory.Candidates.count(ID) && !Inventory.Used.count(ID) && !inDefinition(CurrentDecl, ID))
+            Inventory.Used.insert(ID);
+    }
+
+    TypeCandidates &Inventory;
+    const Decl *CurrentDecl = nullptr;
 };
 } // namespace
 void SdcUnusedTypesCheck::registerMatchers(MatchFinder *Finder) {
     Finder->addMatcher(translationUnitDecl().bind("tu"), this);
 }
 void SdcUnusedTypesCheck::check(const MatchFinder::MatchResult &Result) {
-    TypeInventory Inventory(*Result.Context);
+    TypeCandidates Inventory;
     // The unused-type policy explicitly counts references in dormant definitions, including
     // discarded template branches; POL-MAT-001's default does not apply here.
     Inventory.TraverseDecl(Result.Context->getTranslationUnitDecl());
+    // Look for uses only after all written candidates have been collected.
+    // Implicit instantiations provide use evidence, but are never new candidates.
+    if (Inventory.Candidates.empty()) return;
+    TypeUses Uses(Inventory);
+    Uses.TraverseDecl(Result.Context->getTranslationUnitDecl());
     for (auto [ID, D] : Inventory.Candidates)
         if (!Inventory.Used.count(ID) && isWrittenInAnalyzedSource(D->getLocation(), *Result.SourceManager))
             diag(D->getLocation(), "use this type outside its definition or declare it maybe_unused");
