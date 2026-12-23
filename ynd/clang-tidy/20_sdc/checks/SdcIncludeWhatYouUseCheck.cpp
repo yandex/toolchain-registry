@@ -118,6 +118,11 @@ namespace clang::tidy::sdc {
             bool Keep;
         };
 
+        struct FragmentContext {
+            SourceLocation Site;
+            Files Headers;
+        };
+
         struct MacroReference {
             SourceLocation Location;
             File Definition;
@@ -936,8 +941,14 @@ namespace clang::tidy::sdc {
     public:
         Analysis(SdcIncludeWhatYouUseCheck& Check, ClangTidyContext& TidyContext, StringRef Facades,
                  StringRef SymbolProviders, StringRef ExcludePathRegex, bool CheckUnusedIncludes)
-            : Check(Check), TidyContext(TidyContext), Facades(Facades.str()), SymbolProviders(SymbolProviders.str()),
-              ExcludePathRegex(ExcludePathRegex.str()), CheckUnusedIncludes(CheckUnusedIncludes) {}
+            : Check(Check)
+            , TidyContext(TidyContext)
+            , Facades(Facades.str())
+            , SymbolProviders(SymbolProviders.str())
+            , ExcludePathRegex(ExcludePathRegex.str())
+            , CheckUnusedIncludes(CheckUnusedIncludes)
+        {
+        }
 
         SdcIncludeWhatYouUseCheck& Check;
         ClangTidyContext& TidyContext;
@@ -956,6 +967,7 @@ namespace clang::tidy::sdc {
         Graph Exporters;
         llvm::SmallVector<std::pair<File, std::string>, 4> PrivateExports;
         llvm::StringMap<llvm::SmallVector<const Include*, 4>> IncludesByFilename;
+        llvm::DenseMap<FileID, FragmentContext> FragmentContexts;
         llvm::DenseMap<FileID, unsigned> ExportBlocks;
         Graph UsedIncludes;
         llvm::SmallPtrSet<File, 32> DiagnosticEffectHeaders;
@@ -1530,8 +1542,32 @@ namespace clang::tidy::sdc {
                 return false;
             }
             for (const auto* Decl : Reference.Binding->redecls()) {
-                if (sharesMacroExpansion(*SM, Reference.Location, Decl->getLocation())) {
+                auto DeclLoc = Decl->getLocation();
+                if (sharesMacroExpansion(*SM, Reference.Location, DeclLoc)) {
                     return true;
+                }
+                // Cooperating macros can introduce and then use a local type, e.g.
+                // a test suite and a test case. Both names must be spelled in the
+                // same header and expanded in the same file, in declaration order.
+                if (DeclLoc.isMacroID() &&
+                    SM->isWrittenInSameFile(SM->getSpellingLoc(DeclLoc), SM->getSpellingLoc(Reference.Location))) {
+                    auto Site = SM->getExpansionLoc(Reference.Location);
+                    auto Declaration = SM->getExpansionLoc(DeclLoc);
+                    if (SM->isWrittenInSameFile(Declaration, Site) && SM->isBeforeInTranslationUnit(Declaration, Site)) {
+                        return true;
+                    }
+                }
+            }
+            // An accessor macro expanded inside a class can name a type
+            // nested in that very class. Its header cannot include every
+            // class that uses the macro.
+            if (isa<TypeDecl>(Reference.Binding)) {
+                if (const auto* Owner = dyn_cast<RecordDecl>(Reference.Binding->getDeclContext())) {
+                    auto Site = SM->getExpansionLoc(Reference.Location);
+                    auto Begin = Owner->getBeginLoc();
+                    auto End = Owner->getEndLoc();
+                    return Site.isValid() && Begin.isValid() && End.isValid() && Begin.isFileID() && End.isFileID() &&
+                           SM->getFileID(Site) == SM->getFileID(Begin) && SM->isPointWithin(Site, Begin, End);
                 }
             }
             return false;
@@ -1762,8 +1798,8 @@ namespace clang::tidy::sdc {
                     return;
                 }
                 // A non-self-contained header can depend on an earlier include
-                // in its includer. Keep that dependency until the header is
-                // repaired; its missing direct-provider warning still applies.
+                // in its includer. Keep that dependency even when a paired
+                // implementation fragment needs no direct include of its own.
                 Location = SM->getIncludeLoc(SM->getFileID(Location));
                 if (File Includer = fileAt(Location)) {
                     markReferencedProviders(Includer, Providers);
@@ -1928,6 +1964,76 @@ namespace clang::tidy::sdc {
             return Suppressed;
         }
 
+        // A guarded header can split off same-stem definitions. Only the
+        // immediate includer's prefix is part of the fragment's context.
+        FragmentContext fragmentContext(FileID ID) const {
+            auto Fragment = SM->getFileEntryRefForID(ID);
+            auto Site = SM->getIncludeLoc(ID);
+            if (!Fragment || Site.isInvalid()) {
+                return {};
+            }
+            auto Extension = llvm::sys::path::extension(Fragment->getName());
+            auto Stem = llvm::sys::path::stem(Fragment->getName());
+            if (Extension == ".h") {
+                if (!Stem.consume_back("-inl") && !Stem.consume_back("_inl")) {
+                    return {};
+                }
+            } else if (Extension != ".hpp" && Extension != ".ipp" && Extension != ".inc") {
+                return {};
+            }
+            auto ParentID = SM->getFileID(Site);
+            auto Parent = SM->getFileEntryRefForID(ParentID);
+            if (!Parent || !PP->getHeaderSearchInfo().isFileMultipleIncludeGuarded(*Parent)) {
+                return {};
+            }
+            auto ParentExtension = llvm::sys::path::extension(Parent->getName());
+            if (ParentExtension != ".h" && !(ParentExtension == ".hpp" && Extension == ".ipp")) {
+                return {};
+            }
+            if (llvm::sys::path::stem(Parent->getName()) != Stem) {
+                return {};
+            }
+            auto ParentPath = normalizePath(Parent->getName());
+            auto FragmentPath = normalizePath(Fragment->getName());
+            auto Directory = llvm::sys::path::parent_path(ParentPath);
+            auto Subdirectory = llvm::sys::path::parent_path(FragmentPath);
+            if (Subdirectory != Directory && !(llvm::sys::path::filename(Subdirectory) == "impl" &&
+                                               llvm::sys::path::parent_path(Subdirectory) == Directory)) {
+                return {};
+            }
+
+            FragmentContext Result{Site, {}};
+            for (const auto& Inc : Includes) {
+                if (Inc.Parent == &Parent->getFileEntry() && SM->getFileID(Inc.Location) == ParentID &&
+                    SM->isBeforeInTranslationUnit(Inc.Location, Site)) {
+                    Result.Headers.push_back(Inc.Header);
+                }
+            }
+            return Result;
+        }
+
+        bool providedToFragment(SourceLocation Location, const NamedDecl* Binding, const Files& Providers) {
+            auto ID = SM->getFileID(Location);
+            auto [It, Inserted] = FragmentContexts.try_emplace(ID);
+            if (Inserted) {
+                It->second = fragmentContext(ID);
+            }
+            const auto& Fragment = It->second;
+            if (Fragment.Site.isInvalid()) {
+                return false;
+            }
+            for (const auto* Decl : Binding->redecls()) {
+                auto Loc = SM->getExpansionLoc(Decl->getLocation());
+                if (Loc.isValid() && SM->getFileID(Loc) == SM->getFileID(Fragment.Site) &&
+                    SM->isBeforeInTranslationUnit(Loc, Fragment.Site)) {
+                    return true;
+                }
+            }
+            return llvm::any_of(Fragment.Headers, [&](File Header) {
+                return llvm::is_contained(Providers, Header);
+            });
+        }
+
         void collectMissing(const Mention& Use, llvm::DenseMap<File, Groups>& ByFile) {
             auto Location = writtenLocation(*SM, Use.Location);
             File Owner = fileAt(Location);
@@ -1947,7 +2053,7 @@ namespace clang::tidy::sdc {
                     }
                 }
             }
-            if (suppressedAt(Location)) {
+            if (suppressedAt(Location) || providedToFragment(Location, Use.Binding, Providers.Headers)) {
                 return;
             }
             auto& Group = ByFile[Owner][{Providers.Primary, Providers.Primary.empty() ? Use.Binding : nullptr}];
@@ -2133,7 +2239,9 @@ namespace clang::tidy::sdc {
         : ClangTidyCheck(Name, Context)
         , State(std::make_unique<Analysis>(*this, *Context, Options.get("Facades", "{}"),
                                            Options.get("SymbolProviders", "{}"), Options.get("ExcludePathRegex", ""),
-                                           Options.get("CheckUnusedIncludes", true))) {}
+                                           Options.get("CheckUnusedIncludes", true)))
+    {
+    }
 
     SdcIncludeWhatYouUseCheck::~SdcIncludeWhatYouUseCheck() = default;
 
