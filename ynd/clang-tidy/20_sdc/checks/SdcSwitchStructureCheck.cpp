@@ -7,6 +7,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -34,68 +35,86 @@ namespace {
 
 // ── Termination helpers ────────────────────────────────────────────────────
 
-// Returns true if E is a call to a [[noreturn]] (or _Noreturn) function.
-bool isNoReturnCall(const Expr* E) {
-    E = E->IgnoreImpCasts();
-    if (const auto* EWC = dyn_cast<ExprWithCleanups>(E))
-        E = EWC->getSubExpr()->IgnoreImpCasts();
-    if (const auto* CE = dyn_cast<CallExpr>(E)) {
-        if (const FunctionDecl* FD = CE->getDirectCallee())
-            return FD->isNoReturn();
-    }
-    return false;
+// The destination of a jump depends on the innermost enclosing construct.
+// At the top level, both break and continue leave the current switch branch.
+struct ExitTargets {
+    bool Break = true;
+    bool Continue = true;
+    bool NestedSwitch = false;
+    bool RequireProof = false;
+};
+
+bool isTerminalCall(const Expr* E, bool RequireProof) {
+    const auto* Call = dyn_cast<CallExpr>(E->IgnoreParenImpCasts());
+    const auto* FD = Call ? Call->getDirectCallee() : nullptr;
+    if (!FD) return false;
+
+    // Preserve the usual noreturn classification of a direct call. When
+    // proving a compound exit, an assumption alone cannot establish one.
+    if (RequireProof && FD->getBuiltinID() == Builtin::BI__builtin_unreachable) return false;
+    return FD->isNoReturn();
 }
 
-// Returns true when S (or the last statement it contains) unconditionally
-// exits control: break, continue, return, goto, throw, [[noreturn]] call,
-// or [[fallthrough]].  Recursively descends into compound and if-else nodes.
-bool containsLocalExit(const Stmt* S) {
-    if (!S) return false;
-    if (isa<BreakStmt, GotoStmt, IndirectGotoStmt>(S)) return true;
-    if (const auto* AS = dyn_cast<AttributedStmt>(S))
-        for (const Attr* A : AS->getAttrs())
-            if (isa<FallThroughAttr>(A)) return true;
-    return llvm::any_of(S->children(), containsLocalExit);
+// A jump to a local label can bypass an otherwise terminal suffix. Do not
+// infer termination through such jumps without resolving their destinations.
+bool containsGoto(const Stmt* S) {
+    if (!S || isa<LambdaExpr>(S)) return false;
+    return isa<GotoStmt, IndirectGotoStmt>(S) || llvm::any_of(S->children(), containsGoto);
 }
 
-bool isUnconditionalTerminator(const Stmt* S) {
-    if (!S) return false;
+// Work backwards. Next says whether normal completion of S reaches a
+// terminating suffix. A jump bypasses that suffix and uses its own target.
+bool terminates(const Stmt* S, bool Next, ExitTargets Targets) {
+    if (!S) return Next;
+    if (isa<BreakStmt>(S)) return Targets.Break;
+    if (isa<ContinueStmt>(S)) return Targets.Continue;
+    if (isa<ReturnStmt, CXXThrowExpr>(S)) return true;
+    if (isa<GotoStmt>(S)) return !Targets.RequireProof;
 
-    if (isa<BreakStmt>(S) || isa<ContinueStmt>(S) ||
-        isa<ReturnStmt>(S) || isa<GotoStmt>(S))
-        return true;
-
-    if (isa<CXXThrowExpr>(S)) return true;
-
-    // [[fallthrough]]; — AttributedStmt wrapping a NullStmt
     if (const auto* AS = dyn_cast<AttributedStmt>(S)) {
-        for (const auto* Attr : AS->getAttrs())
-            if (isa<FallThroughAttr>(Attr)) return true;
-        // Also check the inner statement for other terminator patterns
-        return isUnconditionalTerminator(AS->getSubStmt());
+        for (const Attr* A : AS->getAttrs())
+            if (isa<FallThroughAttr>(A)) return Targets.NestedSwitch ? Next : true;
+        return terminates(AS->getSubStmt(), Next, Targets);
     }
-
-    // Clang wraps expressions that need cleanup (e.g. throw with a temporary
-    // argument) in ExprWithCleanups.  Unwrap to reach the actual expression.
     if (const auto* EWC = dyn_cast<ExprWithCleanups>(S))
-        return isUnconditionalTerminator(EWC->getSubExpr());
-
-    // Call to [[noreturn]] function used as a statement
+        return terminates(EWC->getSubExpr(), Next, Targets);
     if (const auto* E = dyn_cast<Expr>(S))
-        if (isNoReturnCall(E)) return true;
-
-    // User-defined label wrapping another statement (e.g. myLabel: break;)
+        return Next || isTerminalCall(E, Targets.RequireProof);
     if (const auto* LS = dyn_cast<LabelStmt>(S))
-        return isUnconditionalTerminator(LS->getSubStmt());
+        return terminates(LS->getSubStmt(), Next, Targets);
+    if (const auto* CS = dyn_cast<CompoundStmt>(S)) {
+        for (const Stmt* Child : llvm::reverse(CS->body()))
+            Next = terminates(Child, Next, Targets);
+        return Next;
+    }
+    if (const auto* IS = dyn_cast<IfStmt>(S))
+        return terminates(IS->getThen(), Next, Targets) &&
+               terminates(IS->getElse(), Next, Targets);
 
+    if (isa<DoStmt, CXXTryStmt, SwitchStmt>(S) && !Targets.RequireProof) {
+        if (containsGoto(S)) return false;
+        Targets.RequireProof = true;
+    }
+    if (const auto* Loop = dyn_cast<DoStmt>(S)) {
+        // The body runs at least once. Both break and a false condition
+        // after continue can reach the statement following the loop.
+        Targets.Break = Targets.Continue = Next;
+        return terminates(Loop->getBody(), Next, Targets);
+    }
+    if (const auto* Try = dyn_cast<CXXTryStmt>(S)) {
+        for (unsigned I = 0; I < Try->getNumHandlers(); ++I)
+            if (!terminates(Try->getHandler(I)->getHandlerBlock(), Next, Targets))
+                return false;
+        return terminates(Try->getTryBlock(), Next, Targets);
+    }
     if (const auto* Nested = dyn_cast<SwitchStmt>(S)) {
         const auto* Body = dyn_cast<CompoundStmt>(Nested->getBody());
-        if (!Body || containsLocalExit(Body)) return false;
-        // A missing default leaves an unmatched path. Labels buried inside
-        // other statements would introduce additional entries we didn't scan.
-        unsigned DirectLabels = 0;
+        if (!Body) return false;
+        Targets.Break = Next;
+        Targets.NestedSwitch = true;
+        bool Suffix = Next;
         bool HasDefault = false;
-        bool Exits = false;
+        unsigned DirectLabels = 0;
         for (const Stmt* Child : llvm::reverse(Body->body())) {
             const Stmt* Last = Child;
             while (const auto* Label = dyn_cast<SwitchCase>(Last)) {
@@ -103,29 +122,18 @@ bool isUnconditionalTerminator(const Stmt* S) {
                 if (isa<DefaultStmt>(Label)) HasDefault = true;
                 Last = Label->getSubStmt();
             }
-            if (isUnconditionalTerminator(Last)) Exits = true;
-            if (isa<SwitchCase>(Child) && !Exits) return false;
+            Suffix = terminates(Last, Suffix, Targets);
+            if (isa<SwitchCase>(Child) && !Suffix) return false;
         }
+        // Reject unexamined entry points buried inside other statements.
         for (const SwitchCase* Label = Nested->getSwitchCaseList(); Label;
              Label = Label->getNextSwitchCase()) {
             if (DirectLabels == 0) return false;
             --DirectLabels;
         }
-        return HasDefault && Exits;
+        return HasDefault || Next;
     }
-
-    // Compound statement — last child must terminate
-    if (const auto* CS = dyn_cast<CompoundStmt>(S))
-        return !CS->body_empty() &&
-               isUnconditionalTerminator(CS->body_back());
-
-    // if-else where BOTH branches terminate
-    if (const auto* IS = dyn_cast<IfStmt>(S))
-        return IS->getElse() &&
-               isUnconditionalTerminator(IS->getThen()) &&
-               isUnconditionalTerminator(IS->getElse());
-
-    return false;
+    return Next;
 }
 
 // Walk a label chain (case/default nested as substatements) and return the
@@ -334,7 +342,7 @@ void SdcSwitchStructureCheck::check(
     // ── Sub-clause 5: every branch shall be unconditionally terminated ────
     for (const Branch& Br : Branches) {
         const Stmt* Last = effectiveLastStmt(Br);
-        if (Last && !isUnconditionalTerminator(Last)) {
+        if (Last && !terminates(Last, false, {})) {
             diag(Br.front()->getBeginLoc(),
                  "switch branch shall be unconditionally terminated "
                  "(break, return, continue, goto, throw, [[noreturn]] call, "
