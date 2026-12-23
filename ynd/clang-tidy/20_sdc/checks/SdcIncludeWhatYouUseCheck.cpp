@@ -67,6 +67,7 @@ namespace clang::tidy::sdc {
         using Bindings = llvm::SmallVector<std::pair<const NamedDecl*, bool>, 4>;
         using InstantiationDependencies = llvm::DenseMap<const NamedDecl*, Bindings>;
         using FacadeMap = std::map<std::string, std::vector<std::string>>;
+        using FacadeSuggestion = std::pair<File, std::string>;
 
         struct ProviderSet {
             Files Headers;
@@ -116,6 +117,7 @@ namespace clang::tidy::sdc {
             SourceLocation Location;
             CharSourceRange Range;
             bool Keep;
+            bool Angled;
         };
 
         struct FragmentContext {
@@ -965,6 +967,7 @@ namespace clang::tidy::sdc {
         llvm::SmallVector<Include, 64> Includes;
         Graph DirectIncludes;
         Graph Exporters;
+        llvm::DenseMap<File, FacadeSuggestion> FacadeSuggestions;
         llvm::SmallVector<std::pair<File, std::string>, 4> PrivateExports;
         llvm::StringMap<llvm::SmallVector<const Include*, 4>> IncludesByFilename;
         llvm::DenseMap<FileID, FragmentContext> FragmentContexts;
@@ -1232,7 +1235,7 @@ namespace clang::tidy::sdc {
                     State.hasPragma(Range, "IWYU pragma: export");
                 bool Keep = Export || State.hasPragma(Range, "IWYU pragma: keep");
                 State.Includes.push_back(
-                    {Included, Spelling.str(), normalizePath(Header->getName()), Parent, HashLoc, Range, Keep});
+                    {Included, Spelling.str(), normalizePath(Header->getName()), Parent, HashLoc, Range, Keep, Angled});
                 addUnique(State.DirectIncludes[Parent], Included);
                 if (Angled) {
                     addUnique(State.PublicHeaders[normalizePath(Spelling)], Included);
@@ -1453,7 +1456,15 @@ namespace clang::tidy::sdc {
             }
         }
 
-        void configurePrivateExports() {
+        void recordFacadeSuggestion(File Target, const FacadeSuggestion& Suggestion) {
+            auto [It, Inserted] = FacadeSuggestions.try_emplace(Target, Suggestion);
+            if (!Inserted && It->second != Suggestion) {
+                // Once spellings disagree, a later include cannot resolve the ambiguity.
+                It->second = {};
+            }
+        }
+
+        void configurePragmaExports() {
             // A private header can be seen before its public wrapper. Resolve
             // against the complete graph and ignore absent or ambiguous wrappers.
             for (const auto& [Private, Name] : PrivateExports) {
@@ -1465,6 +1476,32 @@ namespace clang::tidy::sdc {
                 }
                 if (Wrappers.size() == 1) {
                     addFacade(Wrappers.front(), Private);
+                    recordFacadeSuggestion(Private, {Wrappers.front(), Name});
+                }
+            }
+
+            // Only pragma exports have been registered so far. A private pragma
+            // names its wrapper explicitly. For forward exports use the spelling
+            // actually seen when including the wrapper, never its physical path.
+            Graph NeedsSpelling;
+            for (const auto& [Target, Wrappers] : Exporters) {
+                if (Wrappers.size() != 1) {
+                    FacadeSuggestions[Target] = {};
+                } else if (!FacadeSuggestions.contains(Target)) {
+                    NeedsSpelling[Wrappers.front()].push_back(Target);
+                }
+            }
+            if (NeedsSpelling.empty()) {
+                return;
+            }
+            for (const auto& Include : Includes) {
+                auto Found = NeedsSpelling.find(Include.Header);
+                if (Found == NeedsSpelling.end()) {
+                    continue;
+                }
+                auto Spelling = Include.Angled ? "<" + Include.Spelling + ">" : "\"" + Include.Spelling + "\"";
+                for (File Target : Found->second) {
+                    recordFacadeSuggestion(Target, {Include.Header, Spelling});
                 }
             }
         }
@@ -2034,6 +2071,40 @@ namespace clang::tidy::sdc {
             });
         }
 
+        File lookupProvider(StringRef Primary, SourceLocation Site) {
+            auto Owner = *SM->getFileEntryRefForID(SM->getFileID(Site));
+            auto Target = PP->getHeaderSearchInfo().LookupFile(
+                Primary.drop_front().drop_back(), Site, Primary.starts_with("<"), nullptr, nullptr,
+                {{Owner, Owner.getDir()}}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            if (!Target || includedFiles(&Target->getFileEntry()).contains(&Owner.getFileEntry())) {
+                return nullptr;
+            }
+            return &Target->getFileEntry();
+        }
+
+        std::string suggestedFacade(ArrayRef<File> Declarations, SourceLocation Location) {
+            const FacadeSuggestion* Candidate = nullptr;
+            for (File Declaration : Declarations) {
+                auto Found = FacadeSuggestions.find(Declaration);
+                if (Found == FacadeSuggestions.end()) {
+                    continue;
+                }
+                if (Candidate && *Candidate != Found->second) {
+                    return {};
+                }
+                Candidate = &Found->second;
+            }
+            if (!Candidate) {
+                return {};
+            }
+            // A relative spelling can resolve to a different file in the client.
+            const auto& [Header, Spelling] = *Candidate;
+            if (!Header || lookupProvider(Spelling, Location) != Header) {
+                return {};
+            }
+            return Spelling;
+        }
+
         void collectMissing(const Mention& Use, llvm::DenseMap<File, Groups>& ByFile) {
             auto Location = writtenLocation(*SM, Use.Location);
             File Owner = fileAt(Location);
@@ -2056,7 +2127,8 @@ namespace clang::tidy::sdc {
             if (suppressedAt(Location) || providedToFragment(Location, Use.Binding, Providers.Headers)) {
                 return;
             }
-            auto& Group = ByFile[Owner][{Providers.Primary, Providers.Primary.empty() ? Use.Binding : nullptr}];
+            auto Primary = Providers.Primary.empty() ? suggestedFacade(Declarations, Location) : Providers.Primary;
+            auto& Group = ByFile[Owner][{Primary, Primary.empty() ? Use.Binding : nullptr}];
             Group.push_back({Location, Use.Binding});
         }
 
@@ -2091,11 +2163,7 @@ namespace clang::tidy::sdc {
             }
             // A configured primary can be absent from the include search path,
             // or resolve relative to this header rather than to the main file.
-            auto Owner = *SM->getFileEntryRefForID(FID);
-            auto Target =
-                PP->getHeaderSearchInfo().LookupFile(Name, Site, Angled, nullptr, nullptr, {{Owner, Owner.getDir()}},
-                                                     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-            if (!Target || includedFiles(&Target->getFileEntry()).contains(&Owner.getFileEntry())) {
+            if (!lookupProvider(Primary, Site)) {
                 return std::nullopt;
             }
             auto Text = Edit->getReplacementText().str();
@@ -2193,7 +2261,7 @@ namespace clang::tidy::sdc {
                 return;
             }
             indexIncludes();
-            configurePrivateExports();
+            configurePragmaExports();
             configureExcludedPaths();
             configureFacades();
             configureSymbolProviders();
