@@ -1,12 +1,12 @@
 {% extends '//die/c/cmake.sh' %}
 
 {% block version %}
-0.1.16
+0.1.17
 {% endblock %}
 
 {% block fetch %}
-https://github.com/elizarov/strictfmt/archive/1ce480a6a1bf2d7199c3fff1be255d692fed252f.tar.gz
-sha:207ca4e16ef2306980fb07c721264a181f9b1d2e85cb315ad010fc8c7a487746
+https://github.com/elizarov/strictfmt/archive/002eae6fcf2c106451dbd653401165492f1e8c19.tar.gz
+sha:26620e3516bb8e9f8ae3571fea23bd9f496fa36e1321a98921463f55d080c2c8
 {% endblock %}
 
 {% block bld_tool %}
