@@ -169,6 +169,7 @@
   "ynd/clang-tidy/20/bolted/profiles/ix.sh":"toolchains/ynd/clang-tidy/20/bolted/profiles/ix.sh",
   "ynd/clang-tidy/20/ix.sh":"toolchains/ynd/clang-tidy/20/ix.sh",
   "ynd/clang-tidy/20/optimized/ix.sh":"toolchains/ynd/clang-tidy/20/optimized/ix.sh",
+  "ynd/clang-tidy/20/patches/PR138951-backport-analyzer-empty-record.patch":"toolchains/ynd/clang-tidy/20/patches/PR138951-backport-analyzer-empty-record.patch",
   "ynd/clang-tidy/20/patches/dont-triggers-on-class-decls.patch":"toolchains/ynd/clang-tidy/20/patches/dont-triggers-on-class-decls.patch",
   "ynd/clang-tidy/20/patches/options.td":"toolchains/ynd/clang-tidy/20/patches/options.td",
   "ynd/clang-tidy/20/pgo/instrumented/ix.sh":"toolchains/ynd/clang-tidy/20/pgo/instrumented/ix.sh",

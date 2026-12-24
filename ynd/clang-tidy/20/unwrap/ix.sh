@@ -51,6 +51,7 @@ NATIVE_CLANG_DIR=$NATIVE_CLANG_DIR
 
 {% block tidy_patches %}
 dont-triggers-on-class-decls.patch
+PR138951-backport-analyzer-empty-record.patch
 {% endblock %}
 
 {% block patch %}
