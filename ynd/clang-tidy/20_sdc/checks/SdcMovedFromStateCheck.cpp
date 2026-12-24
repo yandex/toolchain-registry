@@ -14,6 +14,7 @@
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSwitch.h"
 
 using namespace clang::ast_matchers;
 
@@ -30,8 +31,9 @@ SdcMovedFromStateCheck::SdcMovedFromStateCheck(StringRef Name,
 static bool isStdMoveExpression(const CallExpr* CE) {
     const Expr* Callee = CE->getCallee()->IgnoreParenCasts();
 
-    auto nameIs = [](const NamedDecl* D, StringRef N) {
-        return D && D->getIdentifier() && D->getName() == N;
+    auto isMoveName = [CE](StringRef N) {
+        // Reference collapsing makes forward<T&>(x) an ordinary lvalue use.
+        return N == "move" || N == "move_if_noexcept" || (N == "forward" && !CE->isLValue());
     };
     auto inStd = [](const NamedDecl* D) -> bool {
         if (!D) return false;
@@ -40,11 +42,11 @@ static bool isStdMoveExpression(const CallExpr* CE) {
 
     if (const auto* DRE = dyn_cast<DeclRefExpr>(Callee)) {
         const NamedDecl* D = DRE->getDecl();
-        return (nameIs(D, "move") || nameIs(D, "forward") || nameIs(D, "move_if_noexcept")) && inStd(D);
+        return D->getIdentifier() && isMoveName(D->getName()) && inStd(D);
     }
     if (const auto* ULE = dyn_cast<UnresolvedLookupExpr>(Callee)) {
         const std::string N = ULE->getName().getAsString();
-        if (N != "move" && N != "forward" && N != "move_if_noexcept") return false;
+        if (!isMoveName(N)) return false;
         for (const NamedDecl* D : ULE->decls())
             if (inStd(D)) return true;
     }
@@ -84,6 +86,22 @@ static const VarDecl* getDirectVarDecl(const Expr* E) {
     if (!E) return nullptr;
     const auto* DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+}
+
+static const VarDecl* clearedContainer(const CXXMemberCallExpr* Call) {
+    const auto* Method = Call->getMethodDecl();
+    if (!Method || !Method->getIdentifier() || Method->getName() != "clear" || Call->getNumArgs() != 0)
+        return nullptr;
+    const auto* VD = getDirectVarDecl(Call->getImplicitObjectArgument());
+    if (!VD) return nullptr;
+    const auto* RD = VD->getType().getNonReferenceType().getCanonicalType()->getAsCXXRecordDecl();
+    if (!RD || !RD->getIdentifier() || !RD->isInStdNamespace()) return nullptr;
+    return llvm::StringSwitch<const VarDecl*>(RD->getName())
+        .Cases("basic_string", "vector", "deque", "list", "forward_list", VD)
+        .Cases("set", "multiset", "map", "multimap", VD)
+        .Cases("unordered_set", "unordered_multiset", "unordered_map", "unordered_multimap", VD)
+        .Cases("flat_set", "flat_multiset", "flat_map", "flat_multimap", VD)
+        .Default(nullptr);
 }
 
 // Standard smart pointers have a specified empty/null state after move and
@@ -225,6 +243,13 @@ public:
                 if (const auto* Op = Parents[0].get<CXXOperatorCallExpr>()) {
                     if (Op->getOperator() == OO_Equal && Op->getArg(0) == Current) return;
                 }
+                if (const auto* Member = Parents[0].get<MemberExpr>()) {
+                    auto CallParents = Ctx.getParents(*Member);
+                    if (!CallParents.empty()) {
+                        if (const auto* Call = CallParents[0].get<CXXMemberCallExpr>())
+                            if (clearedContainer(Call) == Ref->getDecl()) return;
+                    }
+                }
                 if (const auto* P = Parents[0].get<ParenExpr>()) Current = P;
                 else if (const auto* C = Parents[0].get<ImplicitCastExpr>()) Current = C;
                 else break;
@@ -235,6 +260,10 @@ public:
         } else if (const auto* Op = dyn_cast<CXXOperatorCallExpr>(E)) {
             if (Op->getOperator() == OO_Equal) MovedFrom.erase(getDirectVarDecl(Op->getArg(0)));
         } else {
+            if (const auto* Member = dyn_cast<CXXMemberCallExpr>(E)) {
+                if (const auto* VD = clearedContainer(Member)) MovedFrom.erase(VD);
+                return;
+            }
             const auto* Call = dyn_cast<CallExpr>(E);
             if ((!Call || !isStdMoveExpression(Call)) && !isRValueCast(E)) return;
             const auto* V = getMovedVarDecl(E);
@@ -275,6 +304,11 @@ public:
     }
 
     bool TraverseCXXMemberCallExpr(CXXMemberCallExpr* CE) {
+        if (const auto* VD = clearedContainer(CE)) {
+            rememberExceptionalExit(CE->getDirectCallee());
+            MovedFrom.erase(VD);
+            return true;
+        }
         return traverseCall(CE);
     }
 
