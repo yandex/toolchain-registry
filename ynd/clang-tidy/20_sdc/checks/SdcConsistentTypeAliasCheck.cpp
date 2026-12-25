@@ -90,6 +90,10 @@ namespace clang {
                         return TB && TA->getDepth() == TB->getDepth() &&
                             TA->getIndex() == TB->getIndex() && TA->isParameterPack() == TB->isParameterPack();
                     }
+                    // A dependent member type can have different written
+                    // qualifiers in an in-class declaration and its definition.
+                    if (isa<DependentNameType>(SA) && isa<DependentNameType>(SB))
+                        return Ctx.hasSameUnqualifiedType(SA, SB);
                     return SA.getAsString(Ctx.getPrintingPolicy()) == SB.getAsString(Ctx.getPrintingPolicy());
                 }
 

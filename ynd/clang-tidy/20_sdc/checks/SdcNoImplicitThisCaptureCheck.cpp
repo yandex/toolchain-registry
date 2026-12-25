@@ -1,4 +1,5 @@
 #include "SdcNoImplicitThisCaptureCheck.h"
+#include "SdcCodeSelection.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -52,6 +53,16 @@ namespace clang {
                         const ParmVarDecl* Parameter;
                         bool Safe = true;
                         Uses(CallbackUseAnalysis& A, const ParmVarDecl* P) : Analysis(A), Parameter(P) {}
+                        bool VisitLambdaExpr(LambdaExpr* Lambda) {
+                            // Even a reference capture can escape through the inner closure.
+                            for (const auto& Capture : Lambda->captures()) {
+                                if (Capture.capturesVariable() && Capture.getCapturedVar() == Parameter) {
+                                    Safe = false;
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }
                         bool VisitDeclRefExpr(DeclRefExpr* E) {
                             if (E->getDecl() == Parameter && !Analysis.consumed(E)) Safe = false;
                             return Safe;
@@ -88,6 +99,15 @@ namespace clang {
                             if (P.get<ParenExpr>() || P.get<ImplicitCastExpr>() ||
                                 P.get<MaterializeTemporaryExpr>() || P.get<CXXBindTemporaryExpr>() ||
                                 P.get<FullExpr>()) { N = P; continue; }
+                            // A reference cast can forward the same closure (e.g. range-v3
+                            // invoke). Its ultimate consumer still has to be checked.
+                            if (const auto* Cast = P.get<ExplicitCastExpr>()) {
+                                if (Cast->getCastKind() != CK_NoOp || !Cast->isGLValue() ||
+                                    !Ctx.hasSameUnqualifiedType(Cast->getType(), E->getType()))
+                                    return false;
+                                N = P;
+                                continue;
+                            }
                             if (const auto* Construct = P.get<CXXConstructExpr>()) {
                                 if (!Construct->getConstructor()->isCopyOrMoveConstructor()) return false;
                                 N = P;
@@ -205,9 +225,29 @@ namespace clang {
                 }
                 if (!OffendingCap) return;
 
+                // Resolve dependent calls per specialization. Keep the original warning
+                // if no concrete instance was available in this translation unit.
+                const auto Loc = LE->getBeginLoc();
+                const auto Kind = classifyTemplateMaterialization(DynTypedNode::create(*LE), *Result.Context);
+                if (Kind == TemplateMaterializationKind::Instantiation)
+                    Instantiated.insert(Loc);
                 if (isTransientLambda(LE, *Result.Context)) return;
+                if (Kind == TemplateMaterializationKind::UninstantiatedPattern) {
+                    PendingPatterns.insert(Loc);
+                    return;
+                }
+                reportCapture(Loc);
+            }
 
-                diag(LE->getBeginLoc(),
+            void SdcNoImplicitThisCaptureCheck::onEndOfTranslationUnit() {
+                for (const auto Loc : PendingPatterns)
+                    if (!Instantiated.count(Loc)) reportCapture(Loc);
+                PendingPatterns.clear();
+                Instantiated.clear();
+            }
+
+            void SdcNoImplicitThisCaptureCheck::reportCapture(SourceLocation Loc) {
+                diag(Loc,
                      "non-transient lambda must not implicitly capture "
                      "'this'; capture it explicitly with [this] or [*this] "
                      "and review the lifetime");
