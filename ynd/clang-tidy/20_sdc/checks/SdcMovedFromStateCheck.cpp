@@ -1,4 +1,5 @@
 #include "SdcMovedFromStateCheck.h"
+#include "SdcMacroTokenLocation.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
@@ -163,7 +164,7 @@ class MovedFromVisitor : public RecursiveASTVisitor<MovedFromVisitor> {
     }
 
     // Loop re-traversal deliberately visits some AST nodes more than once.
-    // Keep diagnostics unique by spelling location.
+    // Keep diagnostics unique by diagnostic location.
     llvm::DenseSet<unsigned> ReportedUses;
 
 public:
@@ -502,14 +503,18 @@ public:
         if (!TraverseStmt(S->getInit()) ||
             !TraverseStmt(S->getConditionVariableDeclStmt()) ||
             !TraverseStmt(S->getCond())) return false;
-        const auto* Body = dyn_cast<CompoundStmt>(S->getBody());
-        if (!Body) return true;
+        // An unbraced switch can start directly with stacked case/default
+        // labels, as in the dangling-else guard used by GoogleTest.
+        Stmt* Body = S->getBody();
+        const auto* Block = dyn_cast<CompoundStmt>(Body);
+        const auto Statements = Block ? ArrayRef<Stmt*>(Block->body_begin(), Block->size())
+                                      : ArrayRef<Stmt*>(Body);
 
         struct Arm { llvm::SmallVector<Stmt*, 4> Statements; };
         llvm::SmallVector<Arm, 8> Arms;
         llvm::SmallPtrSet<const SwitchCase*, 16> Labels;
         bool HasDefault = false;
-        for (Stmt* Child : Body->body()) {
+        for (Stmt* Child : Statements) {
             if (isa<SwitchCase>(Child)) {
                 Arms.emplace_back();
                 while (auto* Label = dyn_cast<SwitchCase>(Child)) {
@@ -648,8 +653,10 @@ private:
         auto It = MovedFrom.find(VD);
         if (It == MovedFrom.end()) return;
 
-        SourceLocation UseLoc = Ctx.getSourceManager().getSpellingLoc(
-            DRE->getBeginLoc());
+        const auto& SM = Ctx.getSourceManager();
+        SourceLocation UseLoc = SM.getSpellingLoc(DRE->getBeginLoc());
+        if (SM.isWrittenInScratchSpace(UseLoc))
+            UseLoc = skipScratchExpansions(DRE->getBeginLoc(), SM);
         if (!ReportedUses.insert(UseLoc.getRawEncoding()).second) return;
 
         Check.diag(UseLoc,
