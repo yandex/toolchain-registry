@@ -1,3 +1,4 @@
+#include "SdcExpressionUtils.h"
 #include "SdcNoFunctionalCastStatementCheck.h"
 
 #include "clang/AST/ASTContext.h"
@@ -30,27 +31,14 @@ void SdcNoFunctionalCastStatementCheck::registerMatchers(MatchFinder* Finder) {
 
 namespace {
 
-// Returns true when the expression is used as a standalone statement inside a
-// compound statement (block).
-//
-// Clang inserts transparent wrapper nodes between the expression and the
-// CompoundStmt: ExprWithCleanups (for destructor calls), CXXBindTemporaryExpr
-// (destructor binding), MaterializeTemporaryExpr, and ParenExpr.  We walk
-// through only these specific wrappers.  Any other parent — including
-// meaningful expressions like CallExpr, BinaryOperator, ReturnStmt — means
-// the expression is being *used*, not discarded as a statement.
+// Look through cleanup and binding wrappers, but stop at any expression
+// that consumes the conversion result.
 bool isExpressionStatement(const Expr* E, ASTContext& Ctx) {
     const Stmt* Current = E;
     DynTypedNodeList Parents = Ctx.getParents(*E);
     while (!Parents.empty()) {
         const DynTypedNode& P = Parents[0];
-        if (P.get<CompoundStmt>()) return true;
-        // A for-init is an expression-statement in the grammar even though
-        // Clang attaches its expression directly to the ForStmt.  Do not
-        // confuse it with the condition or increment expressions, whose
-        // values have distinct language semantics.
-        if (const auto* FS = P.get<ForStmt>())
-            return FS->getInit() == Current;
+        if (expression_detail::isStatementPosition(Current, P)) return true;
         // Transparent wrappers inserted by Clang for cleanup/binding.
         if (const auto* W = P.get<ExprWithCleanups>()) {
             Current = W;

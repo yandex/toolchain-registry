@@ -1,5 +1,6 @@
 #include "SdcPolicyDiagnostic.h"
 #include "SdcNoBitFieldsCheck.h"
+#include "SdcMacroTokenLocation.h"
 #include "SdcCodeSelection.h"
 
 #include "clang/AST/Decl.h"
@@ -39,7 +40,7 @@ void SdcNoBitFieldsCheck::check(
     if (!isInAnalyzedCode(*Field, Anchor, *Result.Context)) {
         return;
     }
-    SourceLocation Location = SM.getSpellingLoc(Anchor);
+    SourceLocation Location = diagnosticSpellingLoc(Anchor, SM);
 
     for (const Decl* Instance :
          AnalysisInstances.claim(*Field, Anchor, *Result.Context)) {

@@ -35,6 +35,14 @@ namespace {
 
 // ── Termination helpers ────────────────────────────────────────────────────
 
+// A switch can have a single labelled statement instead of a compound body.
+// Bracing is checked separately and does not change control flow.
+llvm::SmallVector<const Stmt*, 16> switchChildren(const SwitchStmt* Switch) {
+    if (const auto* Block = dyn_cast<CompoundStmt>(Switch->getBody()))
+        return {Block->body_begin(), Block->body_end()};
+    return {Switch->getBody()};
+}
+
 // The destination of a jump depends on the innermost enclosing construct.
 // At the top level, both break and continue leave the current switch branch.
 struct ExitTargets {
@@ -108,14 +116,13 @@ bool terminates(const Stmt* S, bool Next, ExitTargets Targets) {
         return terminates(Try->getTryBlock(), Next, Targets);
     }
     if (const auto* Nested = dyn_cast<SwitchStmt>(S)) {
-        const auto* Body = dyn_cast<CompoundStmt>(Nested->getBody());
-        if (!Body) return false;
+        const auto Children = switchChildren(Nested);
         Targets.Break = Next;
         Targets.NestedSwitch = true;
         bool Suffix = Next;
         bool HasDefault = false;
         unsigned DirectLabels = 0;
-        for (const Stmt* Child : llvm::reverse(Body->body())) {
+        for (const Stmt* Child : llvm::reverse(Children)) {
             const Stmt* Last = Child;
             while (const auto* Label = dyn_cast<SwitchCase>(Last)) {
                 ++DirectLabels;
@@ -287,13 +294,7 @@ void SdcSwitchStructureCheck::check(
 
     ASTContext& Ctx = *Result.Context;
 
-    // The braces-around-statements check diagnoses a non-compound body.
-    llvm::SmallVector<const Stmt*, 16> Children;
-    if (const auto* Body = dyn_cast<CompoundStmt>(SS->getBody())) {
-        Children.append(Body->body_begin(), Body->body_end());
-    } else {
-        Children.push_back(SS->getBody());
-    }
+    const auto Children = switchChildren(SS);
 
     const std::string Missing = missingEnumerators(SS, Ctx);
     if (!Missing.empty())

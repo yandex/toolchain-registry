@@ -1,4 +1,5 @@
 #include "SdcNoGotoCheck.h"
+#include "SdcMacroTokenLocation.h"
 #include "SdcCodeSelection.h"
 
 #include "clang/AST/Stmt.h"
@@ -46,7 +47,7 @@ void SdcNoGotoCheck::check(const MatchFinder::MatchResult& Result) {
     }
 
     const SourceManager& SM = *Result.SourceManager;
-    SourceLocation Location = SM.getSpellingLoc(Goto->getGotoLoc());
+    SourceLocation Location = diagnosticSpellingLoc(Goto->getGotoLoc(), SM);
     for (const Decl* Instance :
          AnalysisInstances.claim(*Goto, Goto->getGotoLoc(), *Result.Context)) {
         (void)Instance;

@@ -1,5 +1,6 @@
 #include "SdcPolicyDiagnostic.h"
 #include "SdcNoUnscopedEnumCheck.h"
+#include "SdcMacroTokenLocation.h"
 #include "SdcCodeSelection.h"
 
 #include "clang/AST/Decl.h"
@@ -37,7 +38,7 @@ void SdcNoUnscopedEnumCheck::check(
     }
 
     const SourceManager& SM = *Result.SourceManager;
-    SourceLocation Location = SM.getSpellingLoc(Enumeration->getBeginLoc());
+    SourceLocation Location = diagnosticSpellingLoc(Enumeration->getBeginLoc(), SM);
     for (const Decl* Instance : AnalysisInstances.claim(
              *Enumeration, Enumeration->getBeginLoc(), *Result.Context)) {
 

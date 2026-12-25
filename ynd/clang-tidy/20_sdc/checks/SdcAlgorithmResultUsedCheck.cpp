@@ -1,5 +1,6 @@
 #include "SdcAlgorithmResultUsedCheck.h"
 #include "SdcCodeSelection.h"
+#include "SdcExpressionUtils.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
@@ -30,23 +31,14 @@ static bool isResultDiscarded(const Expr* E, ASTContext& Ctx) {
 
         const DynTypedNode& P = Parents[0];
 
-        // Direct expression statement — result is dropped.
-        if (P.get<CompoundStmt>()) return true;
-
-        if (const auto* I = P.get<IfStmt>())
-            return I->getThen() == Current || I->getElse() == Current;
-        if (const auto* W = P.get<WhileStmt>()) return W->getBody() == Current;
-        if (const auto* D = P.get<DoStmt>()) return D->getBody() == Current;
-        if (const auto* F = P.get<ForStmt>())
-            return F->getBody() == Current || F->getInc() == Current || F->getInit() == Current;
-        if (const auto* R = P.get<CXXForRangeStmt>()) return R->getBody() == Current;
+        if (expression_detail::isStatementPosition(Current, P)) return true;
+        // A for increment also discards its result.
+        if (const auto* F = P.get<ForStmt>()) return F->getInc() == Current;
         if (const auto* Conditional = P.get<ConditionalOperator>()) {
             if (Conditional->getCond() == Current) return false;
             Current = Conditional;
             continue;
         }
-        if (const auto* L = P.get<LabelStmt>()) return L->getSubStmt() == Current;
-        if (const auto* L = P.get<SwitchCase>()) return L->getSubStmt() == Current;
         if (const auto* Paren = P.get<ParenExpr>()) {
             Current = Paren;
             continue;

@@ -1,3 +1,4 @@
+#include "SdcMacroTokenLocation.h"
 #include "SdcPolicyDiagnostic.h"
 #include "SdcTerminatedEscapeSequenceCheck.h"
 
@@ -118,13 +119,14 @@ void SdcTerminatedEscapeSequenceCheck::checkLiteralToken(
         !isWrittenInAnalyzedSource(TokenLocation, SM)) {
         return;
     }
-    const SourceLocation WrittenLocation =
-        getUltimateWrittenLocation(TokenLocation, SM);
+    // For # and ## the literal itself lives in scratch space. Read it
+    // there, but keep diagnostics on the macro expansion in user code.
+    const SourceLocation SpellingLoc = SM.getSpellingLoc(TokenLocation);
 
     SmallString<128> Buffer;
     bool Invalid = false;
     StringRef Spelling =
-        Lexer::getSpelling(WrittenLocation, Buffer, SM, LangOpts, &Invalid);
+        Lexer::getSpelling(SpellingLoc, Buffer, SM, LangOpts, &Invalid);
     if (Invalid) {
         return;
     }
@@ -139,7 +141,7 @@ void SdcTerminatedEscapeSequenceCheck::checkLiteralToken(
     }
 
     if (TokenLocation.isMacroID()) {
-        DiagnosticLocation = TokenLocation;
+        DiagnosticLocation = skipScratchExpansions(TokenLocation, SM);
     }
     for (const Decl* Instance :
          AnalysisInstances.claim(Node, TokenLocation, Context)) {
@@ -147,8 +149,8 @@ void SdcTerminatedEscapeSequenceCheck::checkLiteralToken(
         if (!diagnoseAnalysisInstance(*this, Instance, Context, DiagnosticLocation,
              "%0 is not terminated; use a permitted terminator or end the literal token", Violation->Kind)) continue;
         if (TokenLocation.isMacroID() &&
-            WrittenLocation != DiagnosticLocation) {
-            diag(WrittenLocation, "escape sequence is written here",
+            !SM.isWrittenInScratchSpace(SpellingLoc)) {
+            diag(SpellingLoc, "escape sequence is written here",
                  DiagnosticIDs::Note);
         }
     }

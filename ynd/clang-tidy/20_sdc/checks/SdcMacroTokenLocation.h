@@ -14,4 +14,11 @@ inline SourceLocation skipScratchExpansions(SourceLocation Loc, const SourceMana
     }
     return Loc;
 }
+
+// Keep ordinary tokens at their spelling site. A pasted token has no
+// physical spelling, so report it through the macro that produced it.
+inline SourceLocation diagnosticSpellingLoc(SourceLocation Loc, const SourceManager &SM) {
+    const auto Spelling = SM.getSpellingLoc(Loc);
+    return SM.isWrittenInScratchSpace(Spelling) ? skipScratchExpansions(Loc, SM) : Spelling;
+}
 } // namespace clang::tidy::sdc

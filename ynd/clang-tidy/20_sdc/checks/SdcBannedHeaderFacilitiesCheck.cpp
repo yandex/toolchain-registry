@@ -1,4 +1,5 @@
 #include "SdcBannedHeaderFacilitiesCheck.h"
+#include "SdcMacroTokenLocation.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
@@ -427,14 +428,14 @@ void SdcBannedHeaderFacilitiesCheck::onEndOfTranslationUnit() {
         // macro text is written) and add a note pointing back to the outermost
         // expansion in user code so both ends of the chain are visible.
         if (SM_ && U.Loc.isMacroID() && SM_->isMacroBodyExpansion(U.Loc)) {
-            SourceLocation SpellingLoc = SM_->getSpellingLoc(U.Loc);
+            SourceLocation SpellingLoc = diagnosticSpellingLoc(U.Loc, *SM_);
             // Walk expansion chain to the outermost file location (user code).
             SourceLocation UserLoc = U.Loc;
             while (UserLoc.isMacroID()) {
                 UserLoc = SM_->getExpansionLoc(UserLoc);
             }
             diag(SpellingLoc, getDiagnosticMessage(U.Name));
-            if (UserLoc.isValid() && UserLoc != SpellingLoc) {
+            if (UserLoc.isValid() && UserLoc != SM_->getExpansionLoc(SpellingLoc)) {
                 diag(UserLoc, "expanded via macro invocation here",
                      DiagnosticIDs::Note);
             }

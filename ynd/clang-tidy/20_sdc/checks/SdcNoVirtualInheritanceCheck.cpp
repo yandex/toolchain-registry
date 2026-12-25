@@ -1,4 +1,5 @@
 #include "SdcNoVirtualInheritanceCheck.h"
+#include "SdcMacroTokenLocation.h"
 #include "SdcCodeSelection.h"
 
 #include "clang/AST/DeclCXX.h"
@@ -36,7 +37,7 @@ void SdcNoVirtualInheritanceCheck::check(
             continue;
         }
 
-        SourceLocation Location = SM.getSpellingLoc(Base.getBeginLoc());
+        SourceLocation Location = diagnosticSpellingLoc(Base.getBeginLoc(), SM);
         if (!isInAnalyzedCode(*Record, Base.getBeginLoc(), *Result.Context)) {
             continue;
         }

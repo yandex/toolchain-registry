@@ -5,5 +5,6 @@
 namespace clang::tidy::sdc::expression_detail {
 const Expr *peel(const Expr *);
 DynTypedNode semanticParent(const Expr *, ASTContext &);
+bool isStatementPosition(const Stmt *Child, const DynTypedNode &Parent);
 bool constant(const Expr *, ASTContext &, llvm::APSInt &);
 }

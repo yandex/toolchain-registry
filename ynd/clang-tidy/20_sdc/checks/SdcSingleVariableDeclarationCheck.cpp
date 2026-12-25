@@ -1,5 +1,6 @@
 #include "SdcPolicyDiagnostic.h"
 #include "SdcSingleVariableDeclarationCheck.h"
+#include "SdcMacroTokenLocation.h"
 #include "SdcCodeSelection.h"
 
 #include "clang/AST/Decl.h"
@@ -52,7 +53,7 @@ void SdcSingleVariableDeclarationCheck::check(
             return;
         }
 
-        SourceLocation Location = SM.getSpellingLoc(Group->getBeginLoc());
+        SourceLocation Location = diagnosticSpellingLoc(Group->getBeginLoc(), SM);
         for (const Decl* Instance : AnalysisInstances.claim(
                  *Group, Group->getBeginLoc(), *Result.Context)) {
 
@@ -76,7 +77,7 @@ void SdcSingleVariableDeclarationCheck::check(
     }
 
     SourceLocation Begin = Declaration->getBeginLoc();
-    SourceLocation SpellingBegin = SM.getSpellingLoc(Begin);
+    SourceLocation SpellingBegin = diagnosticSpellingLoc(Begin, SM);
     SourceLocation MemberLocation =
         SM.getSpellingLoc(Declaration->getLocation());
     if (SpellingBegin.isInvalid() || MemberLocation.isInvalid() ||
