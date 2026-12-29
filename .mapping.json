@@ -133,6 +133,7 @@
   "ynd/bin/gdb/reloc/17/patches/empty-register-value.patch":"toolchains/ynd/bin/gdb/reloc/17/patches/empty-register-value.patch",
   "ynd/bin/iwyu/22/ix.sh":"toolchains/ynd/bin/iwyu/22/ix.sh",
   "ynd/bin/iwyu/24/ix.sh":"toolchains/ynd/bin/iwyu/24/ix.sh",
+  "ynd/bin/iwyu/24/paired/ix.sh":"toolchains/ynd/bin/iwyu/24/paired/ix.sh",
   "ynd/bin/ix.sh":"toolchains/ynd/bin/ix.sh",
   "ynd/bin/lld/18/ix.sh":"toolchains/ynd/bin/lld/18/ix.sh",
   "ynd/bin/lld/18/llvm-issue-61208.diff":"toolchains/ynd/bin/lld/18/llvm-issue-61208.diff",
