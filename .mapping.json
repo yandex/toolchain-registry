@@ -772,5 +772,8 @@
   "ynd/lib/protobuf/protoc/ix.sh":"toolchains/ynd/lib/protobuf/protoc/ix.sh",
   "ynd/lib/xml2/0.diff":"toolchains/ynd/lib/xml2/0.diff",
   "ynd/lib/xml2/ix.sh":"toolchains/ynd/lib/xml2/ix.sh",
-  "ynd/sfs/cache/ix.sh":"toolchains/ynd/sfs/cache/ix.sh"
+  "ynd/sfs/cache/ix.sh":"toolchains/ynd/sfs/cache/ix.sh",
+  "ynd/zig/0.16/ix.sh":"toolchains/ynd/zig/0.16/ix.sh",
+  "ynd/zig/0.17/ix.sh":"toolchains/ynd/zig/0.17/ix.sh",
+  "ynd/zig/base.sh":"toolchains/ynd/zig/base.sh"
 }
